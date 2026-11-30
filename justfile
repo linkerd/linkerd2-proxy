@@ -4,6 +4,10 @@
 # Configuration
 #
 
+# Evaluate a variable only when a recipe uses it, so that only recipes that
+# need `linkerd-tag` query the GitHub API.
+set lazy
+
 export RUST_BACKTRACE := env_var_or_default("RUST_BACKTRACE", "short")
 
 # Use the dev environment's version of protoc.
