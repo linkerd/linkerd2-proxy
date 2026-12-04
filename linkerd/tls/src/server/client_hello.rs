@@ -5,6 +5,21 @@ use tracing::trace;
 #[derive(Debug, Eq, PartialEq)]
 pub struct Incomplete;
 
+#[derive(Debug, Eq, PartialEq)]
+enum ParseError {
+    /// The input was truncated.
+    Truncated,
+    /// The input was malformed.
+    Malformed,
+}
+
+// EndOfInput implies the input was truncated.
+impl From<untrusted::EndOfInput> for ParseError {
+    fn from(_: untrusted::EndOfInput) -> Self {
+        ParseError::Truncated
+    }
+}
+
 /// Determines whether the given `input` looks like the start of a TLS connection.
 ///
 /// The determination is made based on whether the input looks like (the start of) a valid
@@ -19,7 +34,7 @@ pub struct Incomplete;
 /// reasonable implementations do. (If they were not to, they wouldn't interoperate with picky
 /// servers.)
 pub fn parse_sni(input: &[u8]) -> Result<Option<ServerName>, Incomplete> {
-    let r = untrusted::Input::from(input).read_all(untrusted::EndOfInput, |input| {
+    let r = untrusted::Input::from(input).read_all(ParseError::Truncated, |input| {
         let r = extract_sni(input);
         input.skip_to_end(); // Ignore anything after what we parsed.
         r
@@ -40,19 +55,25 @@ pub fn parse_sni(input: &[u8]) -> Result<Option<ServerName>, Incomplete> {
             trace!("parse_sni: failed to parse up to SNI");
             Ok(None)
         }
-        Err(untrusted::EndOfInput) => {
-            trace!("parse_sni: needs more input");
+        Err(ParseError::Truncated) => {
+            trace!("parse_sni: input truncated, needs more input");
             Err(Incomplete)
+        }
+        Err(ParseError::Malformed) => {
+            trace!("parse_sni: input malformed");
+            Ok(None)
         }
     }
 }
 
 /// The result is `Ok(Some(hostname))` if the SNI extension was found, `Ok(None)`
-/// if we affirmatively rejected the input before we found the SNI extension, or
-/// `Err(EndOfInput)` if we don't have enough input to continue.
+/// if we affirmatively rejected the input before we found the SNI extension,
+/// `Err(ParseError::Malformed)` if a vector's contents were not fully consumed
+/// or were shorter than the parser read, or `Err(ParseError::Truncated)` if
+/// the input ended before a field or a vector's declared length.
 fn extract_sni<'a>(
     input: &mut untrusted::Reader<'a>,
-) -> Result<Option<untrusted::Input<'a>>, untrusted::EndOfInput> {
+) -> Result<Option<untrusted::Input<'a>>, ParseError> {
     // TLS ciphertext record header.
 
     if input.read_byte()? != 22 {
@@ -143,12 +164,9 @@ fn extract_sni<'a>(
 
 /// Reads a `u16` vector, which is formatted as a big-endian `u16` length
 /// followed by that many bytes.
-fn read_vector<'a, F, T>(
-    input: &mut untrusted::Reader<'a>,
-    f: F,
-) -> Result<Option<T>, untrusted::EndOfInput>
+fn read_vector<'a, F, T>(input: &mut untrusted::Reader<'a>, f: F) -> Result<Option<T>, ParseError>
 where
-    F: Fn(&mut untrusted::Reader<'a>) -> Result<Option<T>, untrusted::EndOfInput>,
+    F: Fn(&mut untrusted::Reader<'a>) -> Result<Option<T>, ParseError>,
     T: 'a,
 {
     let length = read_u16(input)?;
@@ -161,11 +179,14 @@ where
         return Ok(None);
     }
     let r = input.read_bytes(usize::from(length))?;
-    r.read_all(untrusted::EndOfInput, f)
+    // Unread or shorter input here means the contents are malformed.
+    r.read_all(ParseError::Malformed, |input| {
+        f(input).map_err(|_| ParseError::Malformed)
+    })
 }
 
 /// Like `read_vector` except the contents are ignored.
-fn skip_vector(input: &mut untrusted::Reader<'_>) -> Result<bool, untrusted::EndOfInput> {
+fn skip_vector(input: &mut untrusted::Reader<'_>) -> Result<bool, ParseError> {
     let r = read_vector(input, |input| {
         input.skip_to_end();
         Ok(Some(()))
@@ -174,13 +195,13 @@ fn skip_vector(input: &mut untrusted::Reader<'_>) -> Result<bool, untrusted::End
 }
 
 /// Like `skip_vector` for vectors with `u8` lengths.
-fn skip_vector_u8(input: &mut untrusted::Reader<'_>) -> Result<(), untrusted::EndOfInput> {
+fn skip_vector_u8(input: &mut untrusted::Reader<'_>) -> Result<(), ParseError> {
     let length = input.read_byte()?;
-    input.skip(usize::from(length))
+    Ok(input.skip(usize::from(length))?)
 }
 
 /// Read a big-endian-encoded `u16`.
-fn read_u16(input: &mut untrusted::Reader<'_>) -> Result<u16, untrusted::EndOfInput> {
+fn read_u16(input: &mut untrusted::Reader<'_>) -> Result<u16, ParseError> {
     let hi = input.read_byte()?;
     let lo = input.read_byte()?;
     Ok(u16::from(hi) << 8 | u16::from(lo))
@@ -197,6 +218,25 @@ mod tests {
             Ok(None),
             parse_sni(b"GET /TheProject.html HTTP/1.0\r\n\r\n"),
         );
+    }
+
+    #[test]
+    fn unique_parse_errors() {
+        #[rustfmt::skip]
+        let cases: [(&str, &[u8], usize, Result<Option<Vec<u8>>, ParseError>); 3] = [
+            // (name, [u16 length, contents], bytes the closure reads, expected)
+            ("exact",  &[0x00, 0x02, 0xaa, 0xbb], 2, Ok(Some(vec![0xaa, 0xbb]))),
+            ("unread", &[0x00, 0x02, 0xaa, 0xbb], 1, Err(ParseError::Malformed)),
+            ("short",  &[0x00, 0x02, 0xaa],       2, Err(ParseError::Truncated)),
+        ];
+        for (name, bytes, read_len, expected) in cases {
+            let r = untrusted::Input::from(bytes).read_all(ParseError::Truncated, |r| {
+                read_vector(r, |r| {
+                    Ok(Some(r.read_bytes(read_len)?.as_slice_less_safe().to_vec()))
+                })
+            });
+            assert_eq!(expected, r, "case {name}");
+        }
     }
 
     #[test]

@@ -180,6 +180,9 @@ mod tests {
             webpki::aws_lc_rs::RSA_PKCS1_2048_8192_SHA256_ABSENT_PARAMS,
             webpki::aws_lc_rs::RSA_PKCS1_2048_8192_SHA384_ABSENT_PARAMS,
             webpki::aws_lc_rs::RSA_PKCS1_2048_8192_SHA512_ABSENT_PARAMS,
+            webpki::aws_lc_rs::ML_DSA_44,
+            webpki::aws_lc_rs::ML_DSA_65,
+            webpki::aws_lc_rs::ML_DSA_87,
         ];
         let expected_alg_ids = expected_algs
             .iter()
