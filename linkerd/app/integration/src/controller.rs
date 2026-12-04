@@ -418,7 +418,6 @@ pub struct DestinationBuilder {
     set_labels: HashMap<String, String>,
     addr_labels: HashMap<String, String>,
     identity: Option<String>,
-    #[allow(dead_code)]
     weight: u32,
 }
 
@@ -489,7 +488,7 @@ impl From<DestinationBuilder> for pb::Update {
             set_labels,
             addr_labels,
             identity,
-            weight: _,
+            weight,
         }: DestinationBuilder,
     ) -> pb::Update {
         let protocol_hint = match (hint, opaque_port) {
@@ -533,7 +532,7 @@ impl From<DestinationBuilder> for pb::Update {
                         ip: Some(ip_conv(addr.ip())),
                         port: u32::from(addr.port()),
                     }),
-                    weight: 1,
+                    weight,
                     metric_labels: addr_labels,
                     protocol_hint,
                     tls_identity,
