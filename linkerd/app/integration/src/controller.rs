@@ -418,7 +418,7 @@ pub struct DestinationBuilder {
     set_labels: HashMap<String, String>,
     addr_labels: HashMap<String, String>,
     identity: Option<String>,
-    weight: u32
+    weight: u32,
 }
 
 impl DestinationBuilder {
@@ -430,7 +430,7 @@ impl DestinationBuilder {
             set_labels: Default::default(),
             addr_labels: Default::default(),
             identity: None,
-            weight: 1
+            weight: 1,
         }
     }
 
