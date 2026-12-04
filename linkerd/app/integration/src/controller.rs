@@ -418,6 +418,7 @@ pub struct DestinationBuilder {
     set_labels: HashMap<String, String>,
     addr_labels: HashMap<String, String>,
     identity: Option<String>,
+    weight: u32,
 }
 
 impl DestinationBuilder {
@@ -429,6 +430,7 @@ impl DestinationBuilder {
             set_labels: Default::default(),
             addr_labels: Default::default(),
             identity: None,
+            weight: 1,
         }
     }
 
@@ -449,6 +451,10 @@ impl DestinationBuilder {
             identity: Some(identity.to_string()),
             ..self
         }
+    }
+
+    pub fn weight(self, weight: u32) -> Self {
+        Self { weight, ..self }
     }
 
     pub fn set_labels(mut self, labels: impl IntoIterator<Item = (String, String)>) -> Self {
@@ -482,6 +488,7 @@ impl From<DestinationBuilder> for pb::Update {
             set_labels,
             addr_labels,
             identity,
+            weight,
         }: DestinationBuilder,
     ) -> pb::Update {
         let protocol_hint = match (hint, opaque_port) {
@@ -525,7 +532,7 @@ impl From<DestinationBuilder> for pb::Update {
                         ip: Some(ip_conv(addr.ip())),
                         port: u32::from(addr.port()),
                     }),
-                    weight: 1,
+                    weight,
                     metric_labels: addr_labels,
                     protocol_hint,
                     tls_identity,
