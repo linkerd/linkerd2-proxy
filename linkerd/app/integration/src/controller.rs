@@ -418,6 +418,7 @@ pub struct DestinationBuilder {
     set_labels: HashMap<String, String>,
     addr_labels: HashMap<String, String>,
     identity: Option<String>,
+    #[allow(dead_code)]
     weight: u32,
 }
 
