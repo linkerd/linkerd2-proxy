@@ -178,15 +178,16 @@ enum ProxyProtocolError {
     WriteHeader(#[source] std::io::Error),
 }
 
-/// The inbound source of the connection (the PROXY v2 spec's "source").
+/// The connection's kind for PROXY protocol support.
 ///
-/// Both [`Protocol::Opaque`](crate::policy::Protocol::Opaque) and
-/// [`Protocol::Tls`](crate::policy::Protocol::Tls) are opaque to the proxy
-/// and support PROXY protocol.
+/// Only opaque or TLS connections can carry a header. Their server policy is
+/// [`Protocol::Opaque`](crate::policy::Protocol::Opaque) or
+/// [`Protocol::Tls`](crate::policy::Protocol::Tls), and the proxy forwards
+/// them unchanged.
 #[derive(Clone, Debug)]
-pub(crate) enum Source {
-    /// PROXY protocol is supported for opaque ports.
-    Opaque {
+pub(crate) enum ConnectionKind {
+    /// PROXY protocol is supported for opaque and TLS ports.
+    OpaqueOrTls {
         /// The client's address.
         client_addr: Remote<ClientAddr>,
         /// The client's verified mTLS identity, if it has one.
@@ -216,7 +217,7 @@ impl<S> ProxyProtocol<S> {
 
 impl<T, S> svc::Service<T> for ProxyProtocol<S>
 where
-    T: svc::Param<Remote<ServerAddr>> + svc::Param<Source>,
+    T: svc::Param<Remote<ServerAddr>> + svc::Param<ConnectionKind>,
     S: svc::MakeConnection<T> + Send + 'static,
     S::Connection: Send + Unpin,
     S::Metadata: Send + Unpin,
@@ -246,7 +247,7 @@ where
         }
 
         match target.param() {
-            Source::NotOpaque => {
+            ConnectionKind::NotOpaque => {
                 // Refuse non-opaque traffic: only an opaque connection forwards the client's
                 // stream unchanged, so only it can carry the header.
                 let error = ProxyProtocolError::NotOpaque {
@@ -258,7 +259,7 @@ where
                 Box::pin(async move { Err(error.into()) })
             }
 
-            Source::Opaque {
+            ConnectionKind::OpaqueOrTls {
                 client_addr: Remote(ClientAddr(client_addr)),
                 client_id,
             } => {
@@ -592,12 +593,12 @@ mod tests {
         }
     }
 
-    impl svc::Param<Source> for Target {
-        fn param(&self) -> Source {
+    impl svc::Param<ConnectionKind> for Target {
+        fn param(&self) -> ConnectionKind {
             if !self.opaque {
-                return Source::NotOpaque;
+                return ConnectionKind::NotOpaque;
             }
-            Source::Opaque {
+            ConnectionKind::OpaqueOrTls {
                 client_addr: Remote(ClientAddr((Ipv4Addr::new(10, 1, 2, 3), 33000).into())),
                 client_id: self.client_id.clone(),
             }

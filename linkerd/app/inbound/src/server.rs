@@ -16,7 +16,7 @@ use tracing::debug_span;
 #[derive(Clone, Debug)]
 struct TcpEndpoint {
     addr: Remote<ServerAddr>,
-    source: proxy_protocol::Source,
+    connection_kind: proxy_protocol::ConnectionKind,
 }
 
 // === impl Inbound ===
@@ -122,7 +122,7 @@ impl Inbound<()> {
             > + Clone,
     >
     where
-        T: svc::Param<Remote<ServerAddr>> + svc::Param<proxy_protocol::Source> + 'static,
+        T: svc::Param<Remote<ServerAddr>> + svc::Param<proxy_protocol::ConnectionKind> + 'static,
     {
         self.map_stack(|config, _, _| {
             // Establishes connections to remote peers (for both TCP
@@ -209,11 +209,11 @@ impl<S> Inbound<S> {
 impl TcpEndpoint {
     pub fn from_param<T>(t: T) -> Self
     where
-        T: svc::Param<Remote<ServerAddr>> + svc::Param<proxy_protocol::Source>,
+        T: svc::Param<Remote<ServerAddr>> + svc::Param<proxy_protocol::ConnectionKind>,
     {
         Self {
             addr: t.param(),
-            source: t.param(),
+            connection_kind: t.param(),
         }
     }
 }
@@ -224,9 +224,9 @@ impl svc::Param<Remote<ServerAddr>> for TcpEndpoint {
     }
 }
 
-impl svc::Param<proxy_protocol::Source> for TcpEndpoint {
-    fn param(&self) -> proxy_protocol::Source {
-        self.source.clone()
+impl svc::Param<proxy_protocol::ConnectionKind> for TcpEndpoint {
+    fn param(&self) -> proxy_protocol::ConnectionKind {
+        self.connection_kind.clone()
     }
 }
 
