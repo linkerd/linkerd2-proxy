@@ -578,6 +578,127 @@ mod tests {
         assert_eq!(&buf[50..52], &5432u16.to_be_bytes());
     }
 
+    /// Decodes `buf` with the `ppp` crate, asserting it is one complete PROXY v2 TCP header.
+    fn ppp_decode(buf: &[u8]) -> (ppp::v2::Addresses, Vec<ppp::v2::TypeLengthValue<'static>>) {
+        let header = ppp::v2::Header::try_from(buf).expect("ppp must parse the header");
+        // A wrong `len` field leaves bytes outside the header.
+        assert_eq!(header.len(), buf.len());
+        assert_eq!(header.version, ppp::v2::Version::Two);
+        assert_eq!(header.command, ppp::v2::Command::Proxy);
+        assert_eq!(header.protocol, ppp::v2::Protocol::Stream);
+        // A wrong TLV length fails to parse here.
+        let tlvs = header
+            .tlvs()
+            .map(|tlv| tlv.expect("ppp must parse every TLV").to_owned())
+            .collect();
+        (header.addresses, tlvs)
+    }
+
+    /// `ppp` decodes an IPv4 header to our addresses and one Linkerd TLV.
+    ///
+    /// Encodes an IPv4 client and server with [`IDENTITY`].
+    /// Catches swapped addresses, wrong ports, and a bad TLV type, subtype or length.
+    #[test]
+    fn ppp_decodes_ipv4_with_client_id() {
+        let client = SocketAddrV4::new(Ipv4Addr::new(10, 1, 2, 3), 33000);
+        let server = SocketAddrV4::new(Ipv4Addr::new(10, 9, 8, 7), 5432);
+        let buf = Header::new(client.into(), server.into(), Some(IDENTITY)).encode();
+
+        let (addresses, tlvs) = ppp_decode(&buf);
+        assert_eq!(
+            addresses,
+            ppp::v2::Addresses::IPv4(ppp::v2::IPv4 {
+                source_address: *client.ip(),
+                source_port: client.port(),
+                destination_address: *server.ip(),
+                destination_port: server.port(),
+            })
+        );
+
+        // The TLV value is the client-id subtype then the identity.
+        let mut value = vec![TLV_SUBTYPE_CLIENT_ID];
+        value.extend_from_slice(IDENTITY.as_bytes());
+        assert_eq!(
+            tlvs,
+            vec![ppp::v2::TypeLengthValue::new(TLV_TYPE_LINKERD, &value)]
+        );
+    }
+
+    /// `ppp` decodes IPv6 and mixed-family headers as IPv6 with IPv4 mapped.
+    ///
+    /// Encodes v6/v6, v4/v6 and v6/v4 pairs with no identity.
+    /// Catches a mixed pair sent as IPv4 or unmapped, and swapped addresses.
+    #[test]
+    fn ppp_decodes_ipv6_and_mixed_families() {
+        // Each case is client, server, then the source and destination `ppp` must report.
+        let v4_client = SocketAddrV4::new(Ipv4Addr::new(10, 1, 2, 3), 33000);
+        let v4_server = SocketAddrV4::new(Ipv4Addr::new(10, 9, 8, 7), 5432);
+        let v6_client = SocketAddrV6::new(Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1), 33000, 0, 0);
+        let v6_server = SocketAddrV6::new(Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 2), 5432, 0, 0);
+        let cases = [
+            (
+                SocketAddr::from(v6_client),
+                SocketAddr::from(v6_server),
+                *v6_client.ip(),
+                *v6_server.ip(),
+            ),
+            (
+                v4_client.into(),
+                v6_server.into(),
+                v4_client.ip().to_ipv6_mapped(),
+                *v6_server.ip(),
+            ),
+            (
+                v6_client.into(),
+                v4_server.into(),
+                *v6_client.ip(),
+                v4_server.ip().to_ipv6_mapped(),
+            ),
+        ];
+
+        for (client, server, source, destination) in cases {
+            let buf = Header::new(client, server, None).encode();
+            let (addresses, tlvs) = ppp_decode(&buf);
+            assert_eq!(
+                addresses,
+                ppp::v2::Addresses::IPv6(ppp::v2::IPv6 {
+                    source_address: source,
+                    source_port: client.port(),
+                    destination_address: destination,
+                    destination_port: server.port(),
+                }),
+                "{client} -> {server}"
+            );
+            assert!(tlvs.is_empty(), "{client} -> {server}");
+        }
+    }
+
+    /// `ppp` finds no TLV when the client id is absent or too long.
+    ///
+    /// Encodes IPv4 headers with no identity and one byte over [`MAX_CLIENT_ID_LEN`].
+    /// Catches an empty or truncated TLV, and a `len` that counts a dropped TLV.
+    #[test]
+    fn ppp_finds_no_tlv_without_valid_client_id() {
+        let client = SocketAddrV4::new(Ipv4Addr::new(10, 1, 2, 3), 33000);
+        let server = SocketAddrV4::new(Ipv4Addr::new(10, 9, 8, 7), 5432);
+        let too_long = "a".repeat(MAX_CLIENT_ID_LEN + 1);
+
+        for client_id in [None, Some(too_long.as_str())] {
+            let buf = Header::new(client.into(), server.into(), client_id).encode();
+            let (addresses, tlvs) = ppp_decode(&buf);
+            assert_eq!(
+                addresses,
+                ppp::v2::Addresses::IPv4(ppp::v2::IPv4 {
+                    source_address: *client.ip(),
+                    source_port: client.port(),
+                    destination_address: *server.ip(),
+                    destination_port: server.port(),
+                })
+            );
+            assert!(tlvs.is_empty());
+        }
+    }
+
     #[derive(Clone, Debug)]
     struct Target {
         server_port: u16,
