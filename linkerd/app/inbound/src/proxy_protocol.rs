@@ -175,29 +175,19 @@ enum ProxyProtocolError {
 
     /// Writing the PROXY protocol header to the application failed.
     #[error("failed to write PROXY protocol header: {0}")]
-    WriteHeader(#[source] std::io::Error),
+    WriteIO(#[source] std::io::Error),
 }
 
-/// The inbound source of the connection (the PROXY v2 spec's "source").
+/// Client fields that are written into the PROXY protocol header.
 ///
-/// Both [`Protocol::Opaque`](crate::policy::Protocol::Opaque) and
-/// [`Protocol::Tls`](crate::policy::Protocol::Tls) are opaque to the proxy
-/// and support PROXY protocol.
+/// PROXY protocol is only supported for opaque or TLS connections.
 #[derive(Clone, Debug)]
-pub(crate) enum Source {
-    /// PROXY protocol is supported for opaque ports.
-    Opaque {
-        /// The client's address.
-        client_addr: Remote<ClientAddr>,
-        /// The client's verified mTLS identity, if it has one.
-        client_id: Option<tls::ClientId>,
-    },
+pub(crate) struct ClientInfo {
+    /// The client's address.
+    pub(crate) addr: Remote<ClientAddr>,
 
-    /// PROXY protocol is only supported for opaque connections.
-    ///
-    /// On the TCP paths this means the policy is `Detect`. On a PROXY
-    /// protocol port, the connection is refused.
-    NotOpaque,
+    /// The client's verified mTLS identity.
+    pub(crate) id: Option<tls::ClientId>,
 }
 
 // === impl ProxyProtocol ===
@@ -216,7 +206,7 @@ impl<S> ProxyProtocol<S> {
 
 impl<T, S> svc::Service<T> for ProxyProtocol<S>
 where
-    T: svc::Param<Remote<ServerAddr>> + svc::Param<Source>,
+    T: svc::Param<Remote<ServerAddr>> + svc::Param<Option<ClientInfo>>,
     S: svc::MakeConnection<T> + Send + 'static,
     S::Connection: Send + Unpin,
     S::Metadata: Send + Unpin,
@@ -240,13 +230,23 @@ where
     /// just connects and adds nothing.
     fn call(&mut self, target: T) -> Self::Future {
         let Remote(ServerAddr(server_addr)) = target.param();
-        // Not a PROXY protocol port: connect with no header.
+
+        // Not a PROXY protocol port so skip this layer.
         if !self.ports.contains(&server_addr.port()) {
             return Box::pin(self.inner.connect(target).err_into::<Error>());
         }
 
         match target.param() {
-            Source::NotOpaque => {
+            // MARKME: its not obvious why this None results in an error.
+            //
+            // The reason this is an error is because the port is annotated to support PP, but the
+            // actual connection is not Opaque/TLS.
+            //
+            // An enum lets us say that the connection is not opaque and then its more obvious why
+            // there is an error. We should keep the naming in the enum to make it easier to reson
+            // about the policy decision.
+            // naming. ClientInfo()
+            None => {
                 // Refuse non-opaque traffic: only an opaque connection forwards the client's
                 // stream unchanged, so only it can carry the header.
                 let error = ProxyProtocolError::NotOpaque {
@@ -258,11 +258,11 @@ where
                 Box::pin(async move { Err(error.into()) })
             }
 
-            Source::Opaque {
-                client_addr: Remote(ClientAddr(client_addr)),
-                client_id,
-            } => {
-                let client_id = client_id.map(|id| id.to_str().into_owned());
+            Some(ClientInfo {
+                addr: Remote(ClientAddr(client_addr)),
+                id,
+            }) => {
+                let client_id = id.map(|id| id.to_str().into_owned());
                 let connect = self.inner.connect(target);
 
                 // Write the header before returning the connection, so the app reads it first.
@@ -274,7 +274,7 @@ where
                     debug!("writing PROXY protocol v2 header");
                     io.write_all(&header)
                         .await
-                        .map_err(ProxyProtocolError::WriteHeader)?;
+                        .map_err(ProxyProtocolError::WriteIO)?;
 
                     Ok((io, meta))
                 })
@@ -592,15 +592,15 @@ mod tests {
         }
     }
 
-    impl svc::Param<Source> for Target {
-        fn param(&self) -> Source {
+    impl svc::Param<Option<ClientInfo>> for Target {
+        fn param(&self) -> Option<ClientInfo> {
             if !self.opaque {
-                return Source::NotOpaque;
+                return None;
             }
-            Source::Opaque {
-                client_addr: Remote(ClientAddr((Ipv4Addr::new(10, 1, 2, 3), 33000).into())),
-                client_id: self.client_id.clone(),
-            }
+            Some(ClientInfo {
+                addr: Remote(ClientAddr((Ipv4Addr::new(10, 1, 2, 3), 33000).into())),
+                id: self.client_id.clone(),
+            })
         }
     }
 

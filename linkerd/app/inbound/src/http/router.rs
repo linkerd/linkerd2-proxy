@@ -473,10 +473,10 @@ impl Param<transport::labels::Key> for Http {
     }
 }
 
-impl Param<proxy_protocol::Source> for Http {
-    fn param(&self) -> proxy_protocol::Source {
+impl Param<Option<proxy_protocol::ClientInfo>> for Http {
+    fn param(&self) -> Option<proxy_protocol::ClientInfo> {
         // PROXY protocol is not supported for HTTP.
-        proxy_protocol::Source::NotOpaque
+        None
     }
 }
 
