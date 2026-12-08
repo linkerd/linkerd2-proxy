@@ -165,6 +165,19 @@ async fn detect_tcp_not_opaque_refused() {
         "the proxy must not connect to the application"
     );
 
+    // The refusal is counted under its own label for the application port.
+    // Before this label it was reported as a generic i/o error.
+    let metric = metrics::metric("inbound_tcp_errors_total").label("target_addr", srv_addr);
+    let admin = client::http1(proxy.admin, "localhost");
+    metric
+        .clone()
+        .label("error", "proxy protocol not opaque")
+        .value(1u64)
+        .assert_in(&admin)
+        .await;
+    let scrape = admin.get("/metrics").await;
+    assert!(metric.label("error", "i/o").is_not_in(scrape));
+
     proxy.join_servers().await;
 }
 

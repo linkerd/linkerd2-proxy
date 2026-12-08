@@ -52,7 +52,6 @@ use linkerd_app_core::{
 use rangemap::RangeInclusiveSet;
 use std::{
     io,
-    io::ErrorKind,
     net::{SocketAddr, SocketAddrV4, SocketAddrV6},
     pin::Pin,
     sync::Arc,
@@ -163,19 +162,30 @@ pub(crate) struct ProxyProtocol<S> {
     ports: Arc<RangeInclusiveSet<u16>>,
 }
 
-/// Errors from connecting to an application on a PROXY protocol port.
+/// A PROXY protocol port refused a connection whose server policy is not opaque or TLS.
 #[derive(Debug, thiserror::Error)]
-enum ProxyProtocolError {
-    /// A connection on a PROXY protocol port whose server policy is not
-    /// [opaque](crate::policy::Protocol::Opaque).
-    #[error(
-        "PROXY protocol port {port} only accepts connections whose server policy is opaque or TLS"
-    )]
-    NotOpaque { port: u16 },
+#[error("PROXY protocol port {port} only accepts connections whose server policy is opaque or TLS")]
+pub(crate) struct ProxyProtocolNotOpaque {
+    /// The refused application port.
+    pub(crate) port: u16,
+    /// An `io::Error` source so HTTP clients get a 502, not a 500.
+    ///
+    /// The router turns `io::Error` causes into a 502. Any other error becomes a
+    /// generic 500. On H2 the client also keeps reconnecting until failfast.
+    #[source]
+    source: io::Error,
+}
 
-    /// Writing the PROXY protocol header to the application failed.
-    #[error("failed to write PROXY protocol header: {0}")]
-    WriteHeader(#[source] std::io::Error),
+// === impl ProxyProtocolNotOpaque ===
+
+impl ProxyProtocolNotOpaque {
+    /// Builds the refusal for `port` with a `ConnectionRefused` source.
+    pub(crate) fn new(port: u16) -> Self {
+        Self {
+            port,
+            source: io::Error::from(io::ErrorKind::ConnectionRefused),
+        }
+    }
 }
 
 /// The connection's kind for PROXY protocol support.
@@ -250,12 +260,8 @@ where
             ConnectionKind::NotOpaque => {
                 // Refuse non-opaque traffic: only an opaque connection forwards the client's
                 // stream unchanged, so only it can carry the header.
-                let error = ProxyProtocolError::NotOpaque {
-                    port: server_addr.port(),
-                };
+                let error = ProxyProtocolNotOpaque::new(server_addr.port());
                 warn!(%error, "Refusing connection on PROXY protocol port: server policy is not opaque or TLS");
-                // Return `io::Error` so return code is 502 instead of a generic 500.
-                let error = io::Error::new(ErrorKind::ConnectionRefused, error);
                 Box::pin(async move { Err(error.into()) })
             }
 
@@ -273,9 +279,7 @@ where
                     let header =
                         Header::new(client_addr, server_addr, client_id.as_deref()).encode();
                     debug!("writing PROXY protocol v2 header");
-                    io.write_all(&header)
-                        .await
-                        .map_err(ProxyProtocolError::WriteHeader)?;
+                    io.write_all(&header).await?;
 
                     Ok((io, meta))
                 })
@@ -418,7 +422,7 @@ impl AddrBlock {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use linkerd_app_core::io;
+    use linkerd_app_core::io::{self, ErrorKind};
     use std::net::{Ipv4Addr, Ipv6Addr};
     use tower::util::{service_fn, ServiceExt};
 
@@ -752,17 +756,15 @@ mod tests {
             panic!("connect must be refused");
         };
         let error = error
-            .downcast_ref::<io::Error>()
-            .expect("error must be an io::Error");
-        assert_eq!(error.kind(), ErrorKind::ConnectionRefused);
-        let error = error
-            .get_ref()
-            .and_then(|e| e.downcast_ref::<ProxyProtocolError>())
-            .expect("error must wrap a ProxyProtocolError");
-        assert!(
-            matches!(error, ProxyProtocolError::NotOpaque { port: 5432 }),
-            "unexpected error: {error:?}"
-        );
+            .downcast_ref::<ProxyProtocolNotOpaque>()
+            .expect("error must be ProxyProtocolNotOpaque");
+        assert_eq!(error.port, 5432, "unexpected error: {error:?}");
+
+        // Check the source is a refused connection, so HTTP clients get a 502.
+        let source = std::error::Error::source(error)
+            .and_then(|e| e.downcast_ref::<io::Error>())
+            .expect("source must be io::Error");
+        assert_eq!(source.kind(), ErrorKind::ConnectionRefused);
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -801,8 +803,12 @@ mod tests {
         io.write_all(b"hello").await.expect("write must succeed");
     }
 
+    /// A failed header write surfaces as the plain `io::Error`.
+    ///
+    /// The mock app socket rejects the write with `BrokenPipe`. Catches a write
+    /// failure that is dropped or wrapped in another error type.
     #[tokio::test(flavor = "current_thread")]
-    async fn header_write_failure_is_a_typed_error() {
+    async fn header_write_failure_is_io_error() {
         let _trace = linkerd_tracing::test::trace_init();
 
         let mut ports = RangeInclusiveSet::new();
@@ -828,13 +834,11 @@ mod tests {
             panic!("connect must fail when the header write fails");
         };
         let error = error
-            .downcast_ref::<ProxyProtocolError>()
-            .expect("error must be a ProxyProtocolError");
-        assert!(
-            matches!(
-                error,
-                ProxyProtocolError::WriteHeader(e) if e.kind() == ErrorKind::BrokenPipe
-            ),
+            .downcast_ref::<io::Error>()
+            .expect("error must be io::Error");
+        assert_eq!(
+            error.kind(),
+            ErrorKind::BrokenPipe,
             "unexpected error: {error:?}"
         );
     }
