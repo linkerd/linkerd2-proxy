@@ -68,6 +68,7 @@ linkerd-proxy-server-policy = { path = "../../proxy/server-policy", features = [
     "test-util",
 ] }
 linkerd-tracing = { path = "../../tracing", features = ["ansi"] }
+ppp = "2"
 tokio = { version = "1", features = ["full", "macros"] }
 tokio-test = "0.4"
 
