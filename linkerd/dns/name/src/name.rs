@@ -252,6 +252,17 @@ fn is_valid_dns_id(hostname: untrusted::Input<'_>) -> bool {
     true
 }
 
+/// Strips `suffix` from the end of `name`, comparing the two case-insensitively
+/// and without allocating.
+///
+/// DNS names are case-insensitive (RFC 4343), so hostname matchers must not
+/// compare labels byte for byte.
+pub fn strip_suffix_ignore_ascii_case<'a>(name: &'a str, suffix: &str) -> Option<&'a str> {
+    let index = name.len().checked_sub(suffix.len())?;
+    let (head, tail) = name.split_at_checked(index)?;
+    tail.eq_ignore_ascii_case(suffix).then_some(head)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

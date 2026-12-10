@@ -19,3 +19,6 @@ linkerd-dns = { path = "../../dns" }
 workspace = true
 optional = true
 features = ["outbound"]
+
+[dev-dependencies]
+rstest = { workspace = true }

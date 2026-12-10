@@ -56,7 +56,7 @@ impl MatchSni {
                 if !h.ends_with('.') {
                     sni = sni.strip_suffix('.').unwrap_or(sni);
                 }
-                if h == sni {
+                if h.eq_ignore_ascii_case(sni) {
                     Some(SniMatch::Exact(h.len()))
                 } else {
                     None
@@ -69,7 +69,7 @@ impl MatchSni {
                 }
                 let mut length = 0;
                 for sfx in suffix.iter() {
-                    sni = sni.strip_suffix(sfx)?;
+                    sni = dns::strip_suffix_ignore_ascii_case(sni, sfx)?;
                     sni = sni.strip_suffix('.')?;
                     length += sfx.len() + 1;
                 }
@@ -124,6 +124,7 @@ pub mod proto {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rstest::rstest;
 
     #[test]
     fn exact() {
@@ -195,6 +196,31 @@ mod tests {
             m.summarize_match(&"bar.foo.example.com.".parse().unwrap()),
             Some(SniMatch::Suffix(".example.com.".len()))
         );
+    }
+
+    // DNS names are case-insensitive (RFC 4343) and RFC 6066 requires the SNI
+    // to be a DNS hostname, so neither side's case may affect the match.
+    #[rstest]
+    #[case::exact("Example.COM", "example.com", Some(SniMatch::Exact("example.com".len())))]
+    #[case::exact_trailing_dot("Example.COM", "example.com.", Some(SniMatch::Exact("example.com".len())))]
+    #[case::exact_rejects_subdomain("Example.COM", "foo.example.com", None)]
+    #[case::rooted_exact("Example.COM.", "example.com.", Some(SniMatch::Exact("example.com.".len())))]
+    #[case::rooted_exact_requires_trailing_dot("Example.COM.", "example.com", None)]
+    #[case::suffix("*.Example.COM", "foo.example.com", Some(SniMatch::Suffix(".example.com".len())))]
+    #[case::suffix_extra_label(
+        "*.Example.COM",
+        "bar.foo.example.com.",
+        Some(SniMatch::Suffix(".example.com".len()))
+    )]
+    // The wildcard still requires at least one leading label.
+    #[case::suffix_rejects_bare_name("*.Example.COM", "example.com", None)]
+    fn case_insensitive(
+        #[case] matches: &str,
+        #[case] sni: &str,
+        #[case] expected: Option<SniMatch>,
+    ) {
+        let m = matches.parse::<MatchSni>().expect("match parses");
+        assert_eq!(m.summarize_match(&sni.parse().unwrap()), expected);
     }
 
     #[test]
