@@ -32,9 +32,19 @@ impl Outbound<()> {
 // === impl PreventLoopback ===
 
 impl<S> PreventLoopback<S> {
+    /// Returns true when `addr` targets the loopback interface.
+    ///
+    /// `Ipv6Addr::is_loopback` only matches `::1`, but connecting to an
+    /// IPv4-mapped address reaches the IPv4 interface it names, so addresses
+    /// are unmapped before they are tested.
+    #[cfg(any(test, not(feature = "allow-loopback")))]
+    fn is_loopback(Remote(ServerAddr(addr)): Remote<ServerAddr>) -> bool {
+        addr.ip().to_canonical().is_loopback()
+    }
+
     #[cfg(not(feature = "allow-loopback"))]
-    fn check_loopback(Remote(ServerAddr(addr)): Remote<ServerAddr>) -> io::Result<()> {
-        if addr.ip().is_loopback() {
+    fn check_loopback(addr: Remote<ServerAddr>) -> io::Result<()> {
+        if Self::is_loopback(addr) {
             return Err(io::Error::new(
                 io::ErrorKind::ConnectionRefused,
                 "Outbound proxy cannot initiate connections on the loopback interface",
@@ -103,5 +113,34 @@ impl Connect {
 
     pub fn tls(&self) -> &tls::ConditionalClientTls {
         &self.tls
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{IpAddr, SocketAddr};
+
+    fn is_loopback(ip: &str) -> bool {
+        let ip = ip.parse::<IpAddr>().expect("valid IP address");
+        PreventLoopback::<()>::is_loopback(Remote(ServerAddr(SocketAddr::new(ip, 4191))))
+    }
+
+    #[test]
+    fn loopback_addrs() {
+        assert!(is_loopback("127.0.0.1"));
+        assert!(is_loopback("127.1.2.3"));
+        assert!(is_loopback("::1"));
+        // An IPv4-mapped address reaches the IPv4 interface it names, so these
+        // target the loopback interface as well.
+        assert!(is_loopback("::ffff:127.0.0.1"));
+        assert!(is_loopback("::ffff:127.1.2.3"));
+    }
+
+    #[test]
+    fn non_loopback_addrs() {
+        assert!(!is_loopback("10.1.2.3"));
+        assert!(!is_loopback("::ffff:10.1.2.3"));
+        assert!(!is_loopback("fd00::1"));
     }
 }
