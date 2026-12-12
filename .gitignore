@@ -6,3 +6,4 @@ target
 **/artifacts
 **/fuzz/Cargo.lock
 .vscode/settings.json
+.devcontainer/devcontainer-lock.json

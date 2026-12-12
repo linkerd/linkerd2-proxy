@@ -47,6 +47,19 @@ the following recipes:
 * `just test` -- Runs unit and integration tests on your local system using `cargo`
 * `just docker` -- Builds a Docker container image that can be used for testing.
 
+To bootstrap a development environment from scratch, run:
+
+* `just linkerd-install` -- Creates a k3d cluster named `l5d-proxy`, and
+                            installs the Linkerd control plane, for proxy it
+                            uses publicly available image. The `default`
+                            namespace is annotated with
+                            `linkerd.io/inject=enabled`.
+* `just linkerd-proxy-reload` -- Rebuilds the proxy image from the local
+                                 source code, loads it into the cluster,
+                                 and rolls it out to the control plane and
+                                 to workloads in all namespaces annotated
+                                 with `linkerd.io/inject=enabled`.
+
 ### Cargo
 
 Usually, [Cargo][cargo], Rust's package manager, is used to build and test this
