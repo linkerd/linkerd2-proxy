@@ -109,7 +109,7 @@ http = { version = "1" }
 http-body = { version = "1" }
 httpdate = { version = "1.0" }
 hyper = { version = "1", default-features = false }
-prometheus-client = { version = "0.24" }
+prometheus-client = { version = "0.26" }
 prost = { version = "0.14" }
 prost-build = { version = "0.14", default-features = false }
 prost-types = { version = "0.14" }
@@ -137,16 +137,16 @@ default-features = false
 features = ["tokio", "tracing"]
 
 [workspace.dependencies.kubert-prometheus-process]
-version = "0.2"
+version = "0.3"
 default-features = false
 git = "https://github.com/linkerd/linkerd-kubert.git"
-tag = "kubert-prometheus-process/v0.2.4"
+tag = "kubert-prometheus-process/v0.3.0"
 
 [workspace.dependencies.kubert-prometheus-tokio]
-version = "0.2"
+version = "0.3"
 default-features = false
 git = "https://github.com/linkerd/linkerd-kubert.git"
-tag = "kubert-prometheus-tokio/v0.2.1"
+tag = "kubert-prometheus-tokio/v0.3.0"
 
 [workspace.dependencies.linkerd2-proxy-api]
 version = "0.20.0"

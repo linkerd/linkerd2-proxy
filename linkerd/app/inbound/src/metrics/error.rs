@@ -4,6 +4,7 @@ mod tcp;
 pub(crate) use self::{http::HttpErrorMetrics, tcp::TcpErrorMetrics};
 use crate::{
     policy::{HttpRouteNotFound, HttpRouteUnauthorized, ServerUnauthorized},
+    proxy_protocol::ProxyProtocolNotOpaque,
     GatewayDomainInvalid, GatewayLoop,
 };
 use linkerd_app_core::{
@@ -21,6 +22,7 @@ enum ErrorKind {
     GatewayDomainInvalid,
     GatewayLoop,
     Io,
+    ProxyProtocolNotOpaque,
     TlsDetectTimeout,
     Unexpected,
 }
@@ -47,6 +49,8 @@ impl ErrorKind {
             Some(ErrorKind::GatewayDomainInvalid)
         } else if err.is::<GatewayLoop>() {
             Some(ErrorKind::GatewayLoop)
+        } else if err.is::<ProxyProtocolNotOpaque>() {
+            Some(ErrorKind::ProxyProtocolNotOpaque)
         } else if err.is::<LoadShedError>() {
             Some(ErrorKind::LoadShed)
         } else if let Some(e) = err.source() {
@@ -69,6 +73,7 @@ impl FmtLabels for ErrorKind {
                 ErrorKind::GatewayLoop => "gateway loop",
                 ErrorKind::GatewayDomainInvalid => "gateway domain invalid",
                 ErrorKind::Io => "i/o",
+                ErrorKind::ProxyProtocolNotOpaque => "proxy protocol not opaque",
                 ErrorKind::Unexpected => "unexpected",
             }
         )
