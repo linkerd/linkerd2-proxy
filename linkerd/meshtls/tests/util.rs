@@ -21,11 +21,18 @@ use linkerd_tls_test_util as test_util;
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, SanType};
 use std::str::FromStr;
 use std::{
+    convert::TryFrom,
     net::SocketAddr,
-    sync::mpsc,
+    sync::{mpsc, Arc},
     time::{Duration, SystemTime},
 };
 use tokio::net::TcpStream;
+use tokio_rustls::rustls::{
+    self,
+    crypto::{CryptoProvider, SupportedKxGroup},
+    pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
+    server::WebPkiClientVerifier,
+};
 use tracing::Instrument;
 
 fn generate_cert_with_name(subject_alt_names: Vec<SanType>) -> (Vec<u8>, Vec<u8>, String) {
@@ -123,6 +130,48 @@ pub async fn proxy_to_proxy_tls_works() {
     assert_eq!(&server_result.result.expect("ping")[..], PING);
 }
 
+// The peer will have a different set of kex groups from the ones compiled into the proxy.
+// The proxy should be able to connect.
+pub async fn negotiates_with_peer_kx_groups(kx_groups: Vec<&'static dyn SupportedKxGroup>) {
+    let peer = Arc::new(CryptoProvider {
+        kx_groups,
+        ..(*linkerd_rustls::get_default_provider()).clone()
+    });
+    let server_name = rustls::pki_types::ServerName::try_from(test_util::FOO_NS1.name)
+        .expect("server name must be valid");
+
+    // The proxy dials the peer.
+    let (_bar, client_tls, _) = load(&test_util::BAR_NS1);
+    let connect = client_tls.new_service(tls::ClientTls::new(
+        tls::ServerId(test_util::FOO_NS1.id.parse().unwrap()),
+        tls::ServerName(test_util::FOO_NS1.name.parse().unwrap()),
+    ));
+    let (client_io, server_io) = io::duplex(64 * 1024);
+    let (client, server) = tokio::join!(
+        connect.oneshot(client_io),
+        peer_acceptor(peer.clone(), &test_util::FOO_NS1).accept(server_io),
+    );
+    client.expect("proxy must connect to peer");
+    server.expect("peer must accept proxy");
+
+    // The peer dials the proxy.
+    let (_foo, _, server_tls) = load(&test_util::FOO_NS1);
+    let (client_io, server_io) = io::duplex(64 * 1024);
+    let (client, server) = tokio::join!(
+        peer_connector(peer, &test_util::BAR_NS1).connect(server_name, client_io),
+        server_tls.oneshot(server_io),
+    );
+    client.expect("peer must connect to proxy");
+    let (server_tls, _) = server.expect("proxy must accept peer");
+    assert_eq!(
+        server_tls,
+        tls::ServerTls::Established {
+            client_id: Some(tls::ClientId(test_util::BAR_NS1.name.parse().unwrap())),
+            negotiated_protocol: None,
+        }
+    );
+}
+
 pub async fn proxy_to_proxy_tls_pass_through_when_identity_does_not_match() {
     let (_foo, _, server_tls) = load(&test_util::FOO_NS1);
 
@@ -178,6 +227,54 @@ fn load(ent: &test_util::Entity) -> (meshtls::creds::Store, meshtls::NewClient, 
         .expect("certificate must be valid");
 
     (store, rx.new_client(), rx.server())
+}
+
+fn peer_connector(
+    provider: Arc<CryptoProvider>,
+    ent: &test_util::Entity,
+) -> tokio_rustls::TlsConnector {
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(linkerd_rustls::TLS_VERSIONS)
+        .expect("client config must be valid")
+        .with_root_certificates(roots(ent))
+        .with_client_auth_cert(certs(ent), key(ent))
+        .expect("client certificate must be valid");
+    Arc::new(config).into()
+}
+
+fn peer_acceptor(
+    provider: Arc<CryptoProvider>,
+    ent: &test_util::Entity,
+) -> tokio_rustls::TlsAcceptor {
+    let verifier =
+        WebPkiClientVerifier::builder_with_provider(Arc::new(roots(ent)), provider.clone())
+            .build()
+            .expect("client verifier must be valid");
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(linkerd_rustls::TLS_VERSIONS)
+        .expect("server config must be valid")
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(certs(ent), key(ent))
+        .expect("server certificate must be valid");
+    Arc::new(config).into()
+}
+
+fn roots(ent: &test_util::Entity) -> rustls::RootCertStore {
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in CertificateDer::pem_slice_iter(ent.trust_anchors) {
+        roots
+            .add(cert.expect("trust anchors must be valid PEM"))
+            .expect("trust anchor must be valid");
+    }
+    roots
+}
+
+fn certs(ent: &test_util::Entity) -> Vec<CertificateDer<'static>> {
+    vec![CertificateDer::from(ent.crt.to_vec())]
+}
+
+fn key(ent: &test_util::Entity) -> PrivateKeyDer<'static> {
+    PrivatePkcs8KeyDer::from(ent.key.to_vec()).into()
 }
 
 struct Transported<I, R> {

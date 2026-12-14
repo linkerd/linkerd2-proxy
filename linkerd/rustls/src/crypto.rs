@@ -38,17 +38,17 @@ static TLS_SUPPORTED_CIPHERSUITES: &[rustls::SupportedCipherSuite] = &[
 fn kx_groups() -> Vec<&'static dyn SupportedKxGroup> {
     vec![
         aws_lc_rs::kx_group::X25519MLKEM768,
+        aws_lc_rs::kx_group::SECP384R1,
         aws_lc_rs::kx_group::X25519,
         aws_lc_rs::kx_group::SECP256R1,
-        aws_lc_rs::kx_group::SECP384R1,
     ]
 }
 #[cfg(feature = "rustls-aws-lc-fips")]
 fn kx_groups() -> Vec<&'static dyn SupportedKxGroup> {
     vec![
         aws_lc_rs::kx_group::SECP256R1MLKEM768,
-        aws_lc_rs::kx_group::SECP256R1,
         aws_lc_rs::kx_group::SECP384R1,
+        aws_lc_rs::kx_group::SECP256R1,
     ]
 }
 
@@ -167,9 +167,9 @@ mod tests {
             kx_groups,
             &[
                 NamedGroup::X25519MLKEM768,
+                NamedGroup::secp384r1,
                 NamedGroup::X25519,
                 NamedGroup::secp256r1,
-                NamedGroup::secp384r1,
             ]
         );
         #[cfg(feature = "rustls-aws-lc-fips")]
@@ -177,8 +177,8 @@ mod tests {
             kx_groups,
             &[
                 NamedGroup::secp256r1MLKEM768,
-                NamedGroup::secp256r1,
                 NamedGroup::secp384r1,
+                NamedGroup::secp256r1,
             ]
         );
     }
