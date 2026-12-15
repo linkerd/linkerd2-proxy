@@ -1,7 +1,8 @@
 use crate::{
+    http::router::MAX_DISCOVERY_ADDRS_PER_CLIENT,
     policy,
     test_util::{
-        support::{connect::Connect, http_util, profile, resolver},
+        support::{connect::Connect, http_util, profile},
         *,
     },
     Config, Inbound,
@@ -10,7 +11,7 @@ use hyper::{Request, Response};
 use linkerd_app_core::{
     classify,
     errors::header::L5D_PROXY_ERROR,
-    identity, io, metrics,
+    identity, io, metrics, profiles,
     proxy::http::{self, BoxBody},
     svc::{self, http::TokioExecutor, NewService, Param},
     tls,
@@ -19,27 +20,31 @@ use linkerd_app_core::{
 };
 use linkerd_app_test::connect::ConnectFuture;
 use linkerd_tracing::test::trace_init;
-use std::{net::SocketAddr, sync::Arc};
+use parking_lot::Mutex;
+use std::{collections::BTreeSet, net::SocketAddr, sync::Arc};
 use tokio::time;
 use tower::ServiceExt;
 use tracing::Instrument;
 
-fn build_server<I>(
+fn build_server<I, P>(
     cfg: Config,
     rt: ProxyRuntime,
-    profiles: resolver::Profiles,
+    profiles: P,
     connect: Connect<Remote<ServerAddr>>,
 ) -> svc::ArcNewTcp<Target, I>
 where
     I: io::AsyncRead + io::AsyncWrite + io::PeerAddr + Send + Unpin + 'static,
+    P: profiles::GetProfile<Error = Error>,
 {
-    Inbound::new(cfg, rt, &mut Default::default())
+    let inbound = Inbound::new(cfg, rt, &mut Default::default());
+    let admission = inbound.discovery_admission();
+    inbound
         .with_stack(connect)
         .map_stack(|cfg, _, s| {
             s.push_map_target(|t| Param::<Remote<ServerAddr>>::param(&t))
                 .push_connect_timeout(cfg.proxy.connect.timeout)
         })
-        .push_http_router(profiles)
+        .push_http_router(profiles, admission)
         .push_http_server()
         .push_http_tcp_server()
         .into_inner()
@@ -88,6 +93,117 @@ async fn unmeshed_http1_hello_world() {
         .into_iter()
         .collect::<Result<Vec<()>, Error>>()
         .expect("background task failed");
+}
+
+/// Profile resolver that records lookups and returns no profile.
+#[derive(Clone, Debug, Default)]
+struct CountingProfiles {
+    seen: Arc<Mutex<Vec<String>>>,
+}
+
+impl tower::Service<profiles::LookupAddr> for CountingProfiles {
+    type Response = Option<profiles::Receiver>;
+    type Error = Error;
+    type Future = std::future::Ready<Result<Self::Response, Self::Error>>;
+
+    fn poll_ready(
+        &mut self,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, target: profiles::LookupAddr) -> Self::Future {
+        let profiles::LookupAddr(addr) = target;
+        self.seen.lock().push(addr.to_string());
+        std::future::ready(Ok(None))
+    }
+}
+
+/// Sends one request per `dst` as `l5d-dst-canonical`, expecting 200s.
+async fn send_canonical(
+    client: &mut hyper::client::conn::http1::SendRequest<BoxBody>,
+    dst: impl IntoIterator<Item = String>,
+) {
+    for dst in dst {
+        let req = Request::builder()
+            .method(http::Method::GET)
+            .uri("http://target.ns.svc.cluster.local:8080/")
+            .header("l5d-dst-canonical", dst)
+            .body(BoxBody::default())
+            .unwrap();
+        let rsp = client
+            .send_request(req)
+            .await
+            .expect("HTTP client request failed");
+        assert_eq!(rsp.status(), http::StatusCode::OK);
+        // Drain so the connection is reused.
+        http_util::body_to_string(rsp.into_body()).await.unwrap();
+    }
+}
+
+/// Admission is shared per stack and keyed on the request's client IP.
+///
+/// A overfills its pool across two connections, then B sends one name, catching per-connection admission or a client IP not read from the request.
+#[tokio::test(flavor = "current_thread")]
+async fn per_client_pool_is_keyed_on_client_ip_across_connections() {
+    let mut server = hyper::server::conn::http1::Builder::new();
+    server.timer(hyper_util::rt::TokioTimer::new());
+    let mut client = hyper::client::conn::http1::Builder::new();
+
+    let _trace = trace_init();
+
+    let connect = support::connect().endpoint_fn_boxed(Target::addr(), hello_server(server));
+
+    let profiles = CountingProfiles::default();
+
+    // One stack: two connections from A, one from B.
+    let cfg = default_config();
+    let (rt, _shutdown) = runtime();
+    let stack = build_server(cfg, rt, profiles.clone(), connect);
+    let (mut c_a1, s_a1) =
+        http_util::connect_and_accept_http1(&mut client, stack.new_service(Target::UNMESHED_HTTP1))
+            .await;
+    let (mut c_a2, s_a2) =
+        http_util::connect_and_accept_http1(&mut client, stack.new_service(Target::UNMESHED_HTTP1))
+            .await;
+    let (mut c_b, s_b) = http_util::connect_and_accept_http1(
+        &mut client,
+        stack.new_service(Target::UNMESHED_HTTP1.with_client_ip([192, 0, 2, 4])),
+    )
+    .await;
+
+    // Each half fits A's pool alone and together they overflow it.
+    let name_a = |n: usize| format!("a{n}.ns.svc.cluster.local:80");
+    let half = MAX_DISCOVERY_ADDRS_PER_CLIENT / 2 + 1;
+    send_canonical(&mut c_a1, (0..half).map(name_a)).await;
+    send_canonical(&mut c_a2, (half..2 * half).map(name_a)).await;
+    send_canonical(&mut c_b, ["b0.ns.svc.cluster.local:80".to_string()]).await;
+
+    // A shares one pool across connections and B has its own.
+    let seen = profiles
+        .seen
+        .lock()
+        .iter()
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    let expected = (0..MAX_DISCOVERY_ADDRS_PER_CLIENT)
+        .map(name_a)
+        .chain(["b0.ns.svc.cluster.local:80".to_string()])
+        .collect::<BTreeSet<_>>();
+    assert_eq!(seen, expected);
+
+    // Close the clients so the server tasks finish and can be joined.
+    drop(c_a1);
+    drop(c_a2);
+    drop(c_b);
+    for s in [s_a1, s_a2, s_b] {
+        s.join_all()
+            .await
+            .into_iter()
+            .collect::<Result<Vec<()>, Error>>()
+            .expect("background task failed");
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -881,8 +997,10 @@ fn connect_timeout() -> Box<dyn FnMut(Remote<ServerAddr>) -> ConnectFuture + Sen
     })
 }
 
+/// Accepted connection: HTTP variant, TLS state, client IP.
+/// The test policy authorizes the client IP, so any client IP is allowed.
 #[derive(Clone, Debug)]
-struct Target(http::Variant, tls::ConditionalServerTls);
+struct Target(http::Variant, tls::ConditionalServerTls, [u8; 4]);
 
 #[track_caller]
 fn check_error_header(hdrs: &::http::HeaderMap, expected: &str) {
@@ -900,13 +1018,18 @@ fn check_error_header(hdrs: &::http::HeaderMap, expected: &str) {
 // === impl Target ===
 
 impl Target {
+    /// Default client IP.
+    const CLIENT_IP: [u8; 4] = [192, 0, 2, 3];
+
     const UNMESHED_HTTP1: Self = Self(
         http::Variant::Http1,
         tls::ConditionalServerTls::None(tls::NoServerTls::NoClientHello),
+        Self::CLIENT_IP,
     );
     const UNMESHED_H2: Self = Self(
         http::Variant::H2,
         tls::ConditionalServerTls::None(tls::NoServerTls::NoClientHello),
+        Self::CLIENT_IP,
     );
 
     fn meshed_http1() -> Self {
@@ -920,6 +1043,7 @@ impl Target {
                 )),
                 negotiated_protocol: None,
             }),
+            Self::CLIENT_IP,
         )
     }
 
@@ -934,11 +1058,16 @@ impl Target {
                 )),
                 negotiated_protocol: None,
             }),
+            Self::CLIENT_IP,
         )
     }
 
     fn addr() -> SocketAddr {
         ([127, 0, 0, 1], 80).into()
+    }
+
+    fn with_client_ip(self, ip: [u8; 4]) -> Self {
+        Self(self.0, self.1, ip)
     }
 }
 
@@ -956,7 +1085,7 @@ impl svc::Param<Remote<ServerAddr>> for Target {
 
 impl svc::Param<Remote<ClientAddr>> for Target {
     fn param(&self) -> Remote<ClientAddr> {
-        Remote(ClientAddr(([192, 0, 2, 3], 50000).into()))
+        Remote(ClientAddr((self.2, 50000).into()))
     }
 }
 
@@ -976,7 +1105,7 @@ impl svc::Param<policy::AllowPolicy> for Target {
     fn param(&self) -> policy::AllowPolicy {
         let authorizations = Arc::new([policy::Authorization {
             authentication: policy::Authentication::Unauthenticated,
-            networks: vec![std::net::IpAddr::from([192, 0, 2, 3]).into()],
+            networks: vec![std::net::IpAddr::from(self.2).into()],
             meta: Arc::new(policy::Meta::Resource {
                 group: "policy.linkerd.io".into(),
                 kind: "serverauthorization".into(),

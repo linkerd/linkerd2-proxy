@@ -14,7 +14,7 @@ pub(crate) mod error;
 use crate::http::router::metrics::{
     count_reqs::RequestCountFamilies, req_body::RequestBodyFamilies,
     req_duration::RequestDurationFamilies, rsp_body::ResponseBodyFamilies,
-    rsp_duration::ResponseDurationFamilies, status::StatusCodeFamilies,
+    rsp_duration::ResponseDurationFamilies, status::StatusCodeFamilies, DiscoverySkipped,
 };
 
 pub use linkerd_app_core::metrics::*;
@@ -40,6 +40,9 @@ pub struct InboundMetrics {
     pub response_body_data: ResponseBodyFamilies,
     pub response_duration: ResponseDurationFamilies,
     pub status_codes: StatusCodeFamilies,
+
+    /// HTTP requests routed without profile discovery.
+    pub(crate) discovery_skipped: DiscoverySkipped,
 }
 
 impl InboundMetrics {
@@ -57,6 +60,12 @@ impl InboundMetrics {
         let response_duration =
             ResponseDurationFamilies::register(reg, Self::RESPONSE_BUCKETS.iter().copied());
         let status_codes = StatusCodeFamilies::register(reg);
+        let discovery_skipped = prom::Family::default();
+        reg.register(
+            "http_profile_discovery_skipped",
+            "HTTP requests routed without profile discovery because the address pool was full",
+            discovery_skipped.clone(),
+        );
 
         Self {
             http_authz: authz::HttpAuthzMetrics::default(),
@@ -72,6 +81,7 @@ impl InboundMetrics {
             response_body_data,
             response_duration,
             status_codes,
+            discovery_skipped,
         }
     }
 

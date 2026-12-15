@@ -8,7 +8,10 @@ use self::{
     status::{ExtractStatusCodeParams, NewRecordStatusCode},
 };
 use crate::InboundMetrics;
-use linkerd_app_core::svc;
+use linkerd_app_core::{metrics::prom, svc};
+
+/// Requests routed without profile discovery, by full pool.
+pub(crate) type DiscoverySkipped = prom::Family<[(&'static str, &'static str); 1], prom::Counter>;
 
 pub mod count_reqs;
 pub mod labels;

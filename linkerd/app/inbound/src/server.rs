@@ -70,6 +70,9 @@ impl Inbound<()> {
             .instrument(|_: &_| debug_span!("tcp"))
             .into_inner();
 
+        // One admission state per listener, shared by both HTTP stacks.
+        let admission = self.discovery_admission();
+
         // Handles connections that target the inbound proxy port.
         let direct = {
             // Handles opaque connections that specify an HTTP session protocol.
@@ -78,7 +81,7 @@ impl Inbound<()> {
             let http = self
                 .clone()
                 .into_tcp_connect(addr.port())
-                .push_http_router(profiles.clone())
+                .push_http_router(profiles.clone(), admission.clone())
                 .push_http_server()
                 .push_http_tcp_server()
                 .into_inner();
@@ -96,7 +99,7 @@ impl Inbound<()> {
         // Handles HTTP connections.
         let http = self
             .into_tcp_connect(addr.port())
-            .push_http_router(profiles)
+            .push_http_router(profiles, admission)
             .push_http_server();
 
         // Determines how to handle an inbound connection, dispatching it to the appropriate
