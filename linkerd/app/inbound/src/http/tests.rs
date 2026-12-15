@@ -919,6 +919,7 @@ impl Target {
                         .unwrap(),
                 )),
                 negotiated_protocol: None,
+                params: None,
             }),
         )
     }
@@ -933,6 +934,7 @@ impl Target {
                         .unwrap(),
                 )),
                 negotiated_protocol: None,
+                params: None,
             }),
         )
     }

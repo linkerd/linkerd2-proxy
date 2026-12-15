@@ -133,10 +133,25 @@ impl FmtLabels for TlsAccept<'_> {
             Conditional::None(why) => {
                 write!(f, "tls=\"no_identity\",no_tls_reason=\"{why}\"")
             }
-            Conditional::Some(tls::ServerTlsLabels::Established { client_id }) => match client_id {
-                Some(id) => write!(f, "tls=\"true\",client_id=\"{id}\""),
-                None => write!(f, "tls=\"true\",client_id=\"\""),
-            },
+            Conditional::Some(tls::ServerTlsLabels::Established { client_id, params }) => {
+                match client_id {
+                    Some(id) => write!(f, "tls=\"true\",client_id=\"{id}\"")?,
+                    None => write!(f, "tls=\"true\",client_id=\"\"")?,
+                }
+                if let Some(params) = params {
+                    write!(
+                        f,
+                        ",tls_version=\"{}\",tls_suite=\"{}\",tls_kx_group=\"{}\",\
+                         client_cert_key_algorithm=\"{}\",client_cert_signature_algorithm=\"{}\"",
+                        params.version,
+                        params.suite,
+                        params.kx_group,
+                        params.client_cert_key.unwrap_or_default(),
+                        params.client_cert_signature.unwrap_or_default(),
+                    )?;
+                }
+                Ok(())
+            }
             Conditional::Some(tls::ServerTlsLabels::Passthru { sni }) => {
                 write!(f, "tls=\"opaque\",sni=\"{sni}\"")
             }
@@ -203,6 +218,13 @@ mod tests {
         let labels = ServerLabels::inbound(
             tls::ConditionalServerTlsLabels::Some(tls::ServerTlsLabels::Established {
                 client_id: Some("foo.id.example.com".parse().unwrap()),
+                params: Some(tls::NegotiatedParams {
+                    version: "TLSv1_3",
+                    suite: "TLS13_AES_256_GCM_SHA384",
+                    kx_group: "secp384r1",
+                    client_cert_key: Some("prime256v1"),
+                    client_cert_signature: Some("ecdsa-with-SHA256"),
+                }),
             }),
             ([192, 0, 2, 4], 40000).into(),
             PolicyServerLabel(
@@ -219,6 +241,8 @@ mod tests {
             "direction=\"inbound\",peer=\"src\",\
             target_addr=\"192.0.2.4:40000\",target_ip=\"192.0.2.4\",target_port=\"40000\",\
             tls=\"true\",client_id=\"foo.id.example.com\",\
+            tls_version=\"TLSv1_3\",tls_suite=\"TLS13_AES_256_GCM_SHA384\",tls_kx_group=\"secp384r1\",\
+            client_cert_key_algorithm=\"prime256v1\",client_cert_signature_algorithm=\"ecdsa-with-SHA256\",\
             srv_group=\"policy.linkerd.io\",srv_kind=\"server\",srv_name=\"testserver\",srv_port=\"40000\""
         );
     }

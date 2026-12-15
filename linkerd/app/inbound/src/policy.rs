@@ -255,6 +255,7 @@ mod tests {
         tls::ConditionalServerTls::Some(tls::ServerTls::Established {
             client_id: Some(client_id),
             negotiated_protocol: None,
+            params: None,
         })
     }
 

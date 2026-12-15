@@ -2223,6 +2223,7 @@ dependencies = [
  "linkerd-error",
  "linkerd-identity",
  "rcgen",
+ "rstest",
  "tracing",
  "x509-parser",
 ]

@@ -3,7 +3,9 @@ use linkerd_dns_name as dns;
 use linkerd_io as io;
 use linkerd_meshtls_verifier as verifier;
 use linkerd_stack::{Param, Service};
-use linkerd_tls::{ClientId, NegotiatedProtocol, NegotiatedProtocolRef, ServerName, ServerTls};
+use linkerd_tls::{
+    ClientId, NegotiatedParams, NegotiatedProtocol, NegotiatedProtocolRef, ServerName, ServerTls,
+};
 use std::{pin::Pin, sync::Arc, task::Context};
 use thiserror::Error;
 use tokio::sync::watch;
@@ -116,10 +118,13 @@ where
                     .alpn_protocol()
                     .map(|b| NegotiatedProtocol(b.into()));
 
-                debug!(client.id = ?client_id, alpn = ?negotiated_protocol, "Accepted TLS connection");
+                let params = negotiated_params(&io);
+
+                debug!(client.id = ?client_id, alpn = ?negotiated_protocol, ?params, "Accepted TLS connection");
                 let tls = ServerTls::Established {
                     client_id,
                     negotiated_protocol,
+                    params: Some(params),
                 };
                 (tls, ServerIo(io))
             })
@@ -132,6 +137,33 @@ fn client_identity<I>(tls: &tokio_rustls::server::TlsStream<I>) -> Option<Client
     let c = certs.first().map(CertificateDer::as_ref)?;
 
     verifier::client_identity(c).map(ClientId)
+}
+
+fn negotiated_params<I>(tls: &tokio_rustls::server::TlsStream<I>) -> NegotiatedParams {
+    const UNKNOWN: &str = "unknown";
+
+    let (_io, session) = tls.get_ref();
+    let client_cert = session
+        .peer_certificates()
+        .and_then(|certs| certs.first())
+        .and_then(|c| verifier::cert_algorithms(c));
+
+    NegotiatedParams {
+        version: session
+            .protocol_version()
+            .and_then(|v| v.as_str())
+            .unwrap_or(UNKNOWN),
+        suite: session
+            .negotiated_cipher_suite()
+            .and_then(|cs| cs.suite().as_str())
+            .unwrap_or(UNKNOWN),
+        kx_group: session
+            .negotiated_key_exchange_group()
+            .and_then(|g| g.name().as_str())
+            .unwrap_or(UNKNOWN),
+        client_cert_key: client_cert.map(|c| c.key),
+        client_cert_signature: client_cert.map(|c| c.signature),
+    }
 }
 
 // === impl ServerIo ===

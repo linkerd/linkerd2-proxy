@@ -120,11 +120,21 @@ pub async fn proxy_to_proxy_tls_works() {
         )))
     );
     assert_eq!(&client_result.result.expect("pong")[..], PONG);
+    // Both proxies use the default provider, so the client's most preferred
+    // suite and group are negotiated.
+    let provider = linkerd_rustls::get_default_provider();
     assert_eq!(
         server_result.tls,
         Some(Conditional::Some(tls::ServerTls::Established {
             client_id: Some(tls::ClientId(test_util::BAR_NS1.name.parse().unwrap())),
             negotiated_protocol: None,
+            params: Some(tls::NegotiatedParams {
+                version: "TLSv1_3",
+                suite: provider.cipher_suites[0].suite().as_str().unwrap(),
+                kx_group: provider.kx_groups[0].name().as_str().unwrap(),
+                client_cert_key: Some("prime256v1"),
+                client_cert_signature: Some("ecdsa-with-SHA256"),
+            }),
         }))
     );
     assert_eq!(&server_result.result.expect("ping")[..], PING);

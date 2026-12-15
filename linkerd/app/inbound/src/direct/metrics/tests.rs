@@ -41,6 +41,7 @@ fn run_metric_test(header: TransportHeader) -> prom::Registry {
     let client_info = ClientInfo {
         client_id: client_id.clone(),
         alpn: Some(tls::NegotiatedProtocol("transport.l5d.io/v1".into())),
+        params: None,
         client_addr,
         local_addr,
     };

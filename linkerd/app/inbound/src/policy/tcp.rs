@@ -25,6 +25,7 @@ pub struct NewTcpPolicy<N> {
 }
 
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum TcpPolicy<S> {
     Authorized(Authorized<S>),
     Unauthorized(ServerUnauthorized),

@@ -31,17 +31,40 @@ pub enum ServerTls {
     Established {
         client_id: Option<ClientId>,
         negotiated_protocol: Option<NegotiatedProtocol>,
+        params: Option<NegotiatedParams>,
     },
     Passthru {
         sni: ServerName,
     },
 }
 
+/// Describes the cryptographic parameters negotiated for a TLS session.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Hash)]
+pub struct NegotiatedParams {
+    /// The TLS protocol version (e.g. TLSv1_3).
+    pub version: &'static str,
+    /// The cipher suite (e.g. TLS13_AES_256_GCM_SHA384).
+    pub suite: &'static str,
+    /// The key exchange group (e.g. X25519MLKEM768).
+    pub kx_group: &'static str,
+    /// The client certificate's public key algorithm or curve (e.g.
+    /// prime256v1), if the client presented a certificate.
+    pub client_cert_key: Option<&'static str>,
+    /// The algorithm the client certificate was signed with (e.g.
+    /// ecdsa-with-SHA256), if the client presented a certificate.
+    pub client_cert_signature: Option<&'static str>,
+}
+
 /// Prometheus labels for a [`ServerTls`].
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub enum ServerTlsLabels {
-    Established { client_id: Option<ClientId> },
-    Passthru { sni: ServerName },
+    Established {
+        client_id: Option<ClientId>,
+        params: Option<NegotiatedParams>,
+    },
+    Passthru {
+        sni: ServerName,
+    },
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
@@ -318,8 +341,10 @@ impl ServerTls {
             Self::Established {
                 client_id,
                 negotiated_protocol: _,
+                params,
             } => ServerTlsLabels::Established {
                 client_id: client_id.clone(),
+                params: *params,
             },
             Self::Passthru { sni } => ServerTlsLabels::Passthru { sni: sni.clone() },
         }
