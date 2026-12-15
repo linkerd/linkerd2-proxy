@@ -13,6 +13,7 @@ use std::{
     fmt,
     ops::Deref,
     pin::Pin,
+    sync::Arc,
     task::{Context, Poll},
 };
 use thiserror::Error;
@@ -31,7 +32,7 @@ pub enum ServerTls {
     Established {
         client_id: Option<ClientId>,
         negotiated_protocol: Option<NegotiatedProtocol>,
-        params: Option<NegotiatedParams>,
+        params: Option<Arc<NegotiatedParams>>,
     },
     Passthru {
         sni: ServerName,
@@ -60,7 +61,7 @@ pub struct NegotiatedParams {
 pub enum ServerTlsLabels {
     Established {
         client_id: Option<ClientId>,
-        params: Option<NegotiatedParams>,
+        params: Option<Arc<NegotiatedParams>>,
     },
     Passthru {
         sni: ServerName,
@@ -344,7 +345,7 @@ impl ServerTls {
                 params,
             } => ServerTlsLabels::Established {
                 client_id: client_id.clone(),
-                params: *params,
+                params: params.clone(),
             },
             Self::Passthru { sni } => ServerTlsLabels::Passthru { sni: sni.clone() },
         }

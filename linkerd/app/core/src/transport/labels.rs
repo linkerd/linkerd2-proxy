@@ -218,13 +218,13 @@ mod tests {
         let labels = ServerLabels::inbound(
             tls::ConditionalServerTlsLabels::Some(tls::ServerTlsLabels::Established {
                 client_id: Some("foo.id.example.com".parse().unwrap()),
-                params: Some(tls::NegotiatedParams {
+                params: Some(Arc::new(tls::NegotiatedParams {
                     version: "TLSv1_3",
                     suite: "TLS13_AES_256_GCM_SHA384",
                     kx_group: "secp384r1",
                     client_cert_key: Some("prime256v1"),
                     client_cert_signature: Some("ecdsa-with-SHA256"),
-                }),
+                })),
             }),
             ([192, 0, 2, 4], 40000).into(),
             PolicyServerLabel(

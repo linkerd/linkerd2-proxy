@@ -25,9 +25,8 @@ pub struct NewTcpPolicy<N> {
 }
 
 #[derive(Clone, Debug)]
-#[allow(clippy::large_enum_variant)]
 pub enum TcpPolicy<S> {
-    Authorized(Authorized<S>),
+    Authorized(Box<Authorized<S>>),
     Unauthorized(ServerUnauthorized),
 }
 
@@ -82,13 +81,13 @@ where
                     .allow(&permit, tls.as_ref().map(|t| t.labels()));
 
                 let inner = self.inner.new_service((permit, target));
-                TcpPolicy::Authorized(Authorized {
+                TcpPolicy::Authorized(Box::new(Authorized {
                     inner,
                     policy,
                     client,
                     tls,
                     metrics: self.metrics.clone(),
-                })
+                }))
             }
             Err(deny) => {
                 let meta = policy.meta();
@@ -124,9 +123,7 @@ where
     #[inline]
     fn poll_ready(&mut self, cx: &mut task::Context<'_>) -> task::Poll<Result<()>> {
         match self {
-            Self::Authorized(Authorized { ref mut inner, .. }) => {
-                inner.poll_ready(cx).map_err(Into::into)
-            }
+            Self::Authorized(a) => a.inner.poll_ready(cx).map_err(Into::into),
 
             // If connections are not authorized, fail it immediately.
             Self::Unauthorized(deny) => task::Poll::Ready(Err(deny.clone().into())),
@@ -141,7 +138,7 @@ where
             policy,
             metrics,
         } = match self {
-            Self::Authorized(a) => a,
+            Self::Authorized(a) => &mut **a,
             Self::Unauthorized(_deny) => unreachable!("poll_ready must be called"),
         };
 

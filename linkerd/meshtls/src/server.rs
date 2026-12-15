@@ -124,7 +124,7 @@ where
                 let tls = ServerTls::Established {
                     client_id,
                     negotiated_protocol,
-                    params: Some(params),
+                    params: Some(Arc::new(params)),
                 };
                 (tls, ServerIo(io))
             })
