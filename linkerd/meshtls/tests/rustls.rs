@@ -21,8 +21,6 @@ async fn proxy_to_proxy_tls_works() {
     util::proxy_to_proxy_tls_works().await;
 }
 
-// Covers interop of different key exchange preferences
-// across proxy versions.
 #[rstest]
 #[case::x25519mlkem768(vec![kx_group::X25519MLKEM768])]
 #[case::x25519(vec![kx_group::X25519])]

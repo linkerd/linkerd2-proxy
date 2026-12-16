@@ -130,8 +130,8 @@ pub async fn proxy_to_proxy_tls_works() {
     assert_eq!(&server_result.result.expect("ping")[..], PING);
 }
 
-// The peer will have a different set of kex groups from the ones compiled into the proxy.
-// The proxy should be able to connect.
+// A peer that supports only some of the proxy's key exchange groups can
+// still complete a handshake with the proxy in either direction.
 pub async fn negotiates_with_peer_kx_groups(kx_groups: Vec<&'static dyn SupportedKxGroup>) {
     let peer = Arc::new(CryptoProvider {
         kx_groups,
