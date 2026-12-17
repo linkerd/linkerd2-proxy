@@ -2207,6 +2207,7 @@ dependencies = [
  "linkerd-tls-test-util",
  "linkerd-tracing",
  "rcgen",
+ "rstest",
  "rustls-pki-types",
  "rustls-webpki",
  "thiserror 2.0.18",
