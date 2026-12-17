@@ -1,9 +1,12 @@
 use linkerd_error::Result;
 use linkerd_identity::Id;
 use std::io;
+use x509_parser::{
+    der_parser::oid::Oid, objects::oid_registry, oid_registry::OID_KEY_TYPE_EC_PUBLIC_KEY,
+    prelude::*,
+};
 
 fn extract_ids_from_cert(cert: &[u8]) -> Result<Vec<Id>> {
-    use x509_parser::prelude::*;
     let (_, c) = X509Certificate::from_der(cert)?;
     let names = c
         .subject_alternative_name()?
@@ -53,12 +56,52 @@ pub fn verify_id(cert: &[u8], expected_id: &Id) -> io::Result<()> {
     Err(io::Error::other("certificate does not match TLS identity"))
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CertAlgorithms {
+    // Algorithm for public key
+    pub key: &'static str,
+    /// Algorithm the issuer used to sign the certificate
+    pub signature: &'static str,
+}
+
+pub fn cert_algorithms(cert: &[u8]) -> Option<CertAlgorithms> {
+    let (_, c) = X509Certificate::from_der(cert)
+        .map_err(|error| tracing::warn!(%error, "Failed to parse certificate"))
+        .ok()?;
+
+    // Registry entries are keyed by owned OIDs, so the certificate's borrowed
+    // OIDs must be copied before lookup.
+    let name = |oid: &Oid<'_>| {
+        oid_registry()
+            .get(&oid.to_owned())
+            .map_or("unknown", |e| e.sn())
+    };
+
+    // For EC keys, the curve (e.g. secp384r1) is more descriptive than the
+    // key type (e.g. id-ecPublicKey).
+    let spki = &c.public_key().algorithm;
+    let curve = spki
+        .parameters
+        .as_ref()
+        .filter(|_| spki.algorithm == OID_KEY_TYPE_EC_PUBLIC_KEY)
+        .and_then(|p| p.as_oid().ok());
+    let key = match curve {
+        Some(curve) => name(&curve),
+        None => name(&spki.algorithm),
+    };
+
+    Some(CertAlgorithms {
+        key,
+        signature: name(&c.signature_algorithm.algorithm),
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use crate::client_identity;
-    use crate::verify_id;
+    use crate::{cert_algorithms, client_identity, verify_id, CertAlgorithms};
     use linkerd_identity::Id;
     use rcgen::{CertificateParams, KeyPair, SanType};
+    use rstest::rstest;
 
     fn generate_cert_with_names(subject_alt_names: Vec<SanType>) -> Vec<u8> {
         let key = KeyPair::generate().expect("should generate key");
@@ -287,5 +330,35 @@ mod tests {
         let cert = generate_cert_with_names(vec![SanType::DnsName(dns_id.parse().unwrap())]);
         let client_id = client_identity(&cert);
         assert_eq!(client_id, None);
+    }
+
+    #[rstest]
+    #[case::ecdsa_p256_sha256(&rcgen::PKCS_ECDSA_P256_SHA256, "prime256v1", "ecdsa-with-SHA256")]
+    #[case::ecdsa_p384_sha384(&rcgen::PKCS_ECDSA_P384_SHA384, "secp384r1", "ecdsa-with-SHA384")]
+    #[case::ecdsa_p521_sha256(&rcgen::PKCS_ECDSA_P521_SHA256, "secp521r1", "ecdsa-with-SHA256")]
+    #[case::ecdsa_p521_sha384(&rcgen::PKCS_ECDSA_P521_SHA384, "secp521r1", "ecdsa-with-SHA384")]
+    #[case::ecdsa_p521_sha512(&rcgen::PKCS_ECDSA_P521_SHA512, "secp521r1", "ecdsa-with-SHA512")]
+    #[case::ed25519(&rcgen::PKCS_ED25519, "ed25519", "ed25519")]
+    #[case::rsa_sha256(&rcgen::PKCS_RSA_SHA256, "rsaEncryption", "sha256WithRSAEncryption")]
+    #[case::rsa_sha384(&rcgen::PKCS_RSA_SHA384, "rsaEncryption", "sha384WithRSAEncryption")]
+    #[case::rsa_sha512(&rcgen::PKCS_RSA_SHA512, "rsaEncryption", "sha512WithRSAEncryption")]
+    fn extracts_cert_algorithms(
+        #[case] alg: &'static rcgen::SignatureAlgorithm,
+        #[case] key: &'static str,
+        #[case] signature: &'static str,
+    ) {
+        let key_pair = KeyPair::generate_for(alg).expect("should generate key");
+        let cert = CertificateParams::default()
+            .self_signed(&key_pair)
+            .expect("should generate cert");
+        assert_eq!(
+            cert_algorithms(cert.der()),
+            Some(CertAlgorithms { key, signature }),
+        );
+    }
+
+    #[test]
+    fn cert_algorithms_of_invalid_cert() {
+        assert_eq!(cert_algorithms(b"not a certificate"), None);
     }
 }

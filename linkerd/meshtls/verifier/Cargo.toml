@@ -16,3 +16,4 @@ linkerd-identity = { path = "../../identity" }
 
 [dev-dependencies]
 rcgen = { version = "0.14.7", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
+rstest = "0.26.1"

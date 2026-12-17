@@ -32,6 +32,7 @@ pub(crate) struct LocalTcp {
     client_addr: Remote<ClientAddr>,
     server_addr: Remote<ServerAddr>,
     client_id: tls::ClientId,
+    params: Option<tls::NegotiatedParams>,
     policy: policy::AllowPolicy,
 }
 
@@ -40,6 +41,7 @@ pub(crate) struct AuthorizedLocalTcp {
     addr: Remote<ServerAddr>,
     client_addr: Remote<ClientAddr>,
     client_id: tls::ClientId,
+    params: Option<tls::NegotiatedParams>,
     permit: policy::ServerPermit,
 }
 
@@ -66,6 +68,7 @@ pub struct GatewayTransportHeader {
 pub struct ClientInfo {
     pub client_id: tls::ClientId,
     pub alpn: Option<tls::NegotiatedProtocol>,
+    pub params: Option<tls::NegotiatedParams>,
     pub client_addr: Remote<ClientAddr>,
     pub local_addr: OrigDstAddr,
 }
@@ -126,6 +129,7 @@ impl<N> Inbound<N> {
                         addr: tcp.server_addr,
                         client_addr: tcp.client_addr,
                         client_id: tcp.client_id,
+                        params: tcp.params,
                         permit,
                     }
                 })
@@ -165,6 +169,7 @@ impl<N> Inbound<N> {
                                             server_addr: Remote(ServerAddr(addr)),
                                             client_addr: client.client_addr,
                                             client_id: client.client_id,
+                                            params: client.params,
                                             policy,
                                         }),
                                         Some(protocol) => {
@@ -254,9 +259,11 @@ where
             Conditional::Some(tls::ServerTls::Established {
                 client_id: Some(client_id),
                 negotiated_protocol,
+                params,
             }) => Ok(Self {
                 client_id,
                 alpn: negotiated_protocol,
+                params,
                 client_addr: addrs.param(),
                 local_addr: addrs.param(),
             }),
@@ -293,6 +300,7 @@ impl Param<tls::ConditionalServerTls> for LocalTcp {
         tls::ConditionalServerTls::Some(tls::ServerTls::Established {
             client_id: Some(self.client_id.clone()),
             negotiated_protocol: None,
+            params: self.params,
         })
     }
 }
@@ -326,6 +334,7 @@ impl Param<transport::labels::Key> for AuthorizedLocalTcp {
         transport::labels::Key::inbound_server(
             tls::ConditionalServerTlsLabels::Some(tls::ServerTlsLabels::Established {
                 client_id: Some(self.client_id.clone()),
+                params: self.params,
             }),
             self.addr.into(),
             self.permit.labels.server.clone(),
@@ -358,6 +367,7 @@ impl Param<transport::labels::Key> for LocalHttp {
         transport::labels::Key::inbound_server(
             tls::ConditionalServerTlsLabels::Some(tls::ServerTlsLabels::Established {
                 client_id: Some(self.client.client_id.clone()),
+                params: self.client.params,
             }),
             self.addr.into(),
             self.policy.server_label(),
@@ -397,6 +407,7 @@ impl svc::Param<tls::ConditionalServerTls> for LocalHttp {
         tls::ConditionalServerTls::Some(tls::ServerTls::Established {
             client_id: Some(self.client.client_id.clone()),
             negotiated_protocol: self.client.alpn.clone(),
+            params: self.client.params,
         })
     }
 }
@@ -442,6 +453,7 @@ impl Param<tls::ConditionalServerTls> for GatewayTransportHeader {
         tls::ConditionalServerTls::Some(tls::ServerTls::Established {
             client_id: Some(self.client.client_id.clone()),
             negotiated_protocol: self.client.alpn.clone(),
+            params: self.client.params,
         })
     }
 }
@@ -450,6 +462,7 @@ impl Param<tls::ConditionalServerTlsLabels> for GatewayTransportHeader {
     fn param(&self) -> tls::ConditionalServerTlsLabels {
         tls::ConditionalServerTlsLabels::Some(tls::ServerTlsLabels::Established {
             client_id: Some(self.client.client_id.clone()),
+            params: self.client.params,
         })
     }
 }

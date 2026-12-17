@@ -101,6 +101,7 @@ async fn detect_http_non_http() {
         status: tls::ConditionalServerTls::Some(tls::ServerTls::Established {
             client_id: Some(client_id()),
             negotiated_protocol: None,
+            params: None,
         }),
         policy: allow(Protocol::Detect {
             timeout: std::time::Duration::from_secs(10),
@@ -139,6 +140,7 @@ async fn detect_http() {
         status: tls::ConditionalServerTls::Some(tls::ServerTls::Established {
             client_id: Some(client_id()),
             negotiated_protocol: None,
+            params: None,
         }),
         policy: allow(Protocol::Detect {
             timeout: std::time::Duration::from_secs(10),
@@ -179,6 +181,7 @@ async fn hinted_http1() {
         status: tls::ConditionalServerTls::Some(tls::ServerTls::Established {
             client_id: Some(client_id()),
             negotiated_protocol: None,
+            params: None,
         }),
         policy: allow(Protocol::Http1(vec![].into())),
     };
@@ -215,6 +218,7 @@ async fn hinted_http1_supports_http2() {
         status: tls::ConditionalServerTls::Some(tls::ServerTls::Established {
             client_id: Some(client_id()),
             negotiated_protocol: None,
+            params: None,
         }),
         policy: allow(Protocol::Http1(vec![].into())),
     };
@@ -251,6 +255,7 @@ async fn hinted_http2() {
         status: tls::ConditionalServerTls::Some(tls::ServerTls::Established {
             client_id: Some(client_id()),
             negotiated_protocol: None,
+            params: None,
         }),
         policy: allow(Protocol::Http2(vec![].into())),
     };

@@ -25,6 +25,10 @@ pub struct NewTcpPolicy<N> {
 }
 
 #[derive(Clone, Debug)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Authorized should be the common case so differences in variants should not matter."
+)]
 pub enum TcpPolicy<S> {
     Authorized(Authorized<S>),
     Unauthorized(ServerUnauthorized),
