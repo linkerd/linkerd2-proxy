@@ -11,7 +11,7 @@ use linkerd_app_core::{
     transport_header::{self, NewTransportHeaderServer, SessionProtocol, TransportHeader},
     Conditional, Error, Infallible, NameAddr, Result,
 };
-use std::{fmt::Debug, sync::Arc};
+use std::fmt::Debug;
 use thiserror::Error;
 use tracing::{debug_span, info_span};
 
@@ -32,7 +32,7 @@ pub(crate) struct LocalTcp {
     client_addr: Remote<ClientAddr>,
     server_addr: Remote<ServerAddr>,
     client_id: tls::ClientId,
-    params: Option<Arc<tls::NegotiatedParams>>,
+    params: Option<tls::NegotiatedParams>,
     policy: policy::AllowPolicy,
 }
 
@@ -41,7 +41,7 @@ pub(crate) struct AuthorizedLocalTcp {
     addr: Remote<ServerAddr>,
     client_addr: Remote<ClientAddr>,
     client_id: tls::ClientId,
-    params: Option<Arc<tls::NegotiatedParams>>,
+    params: Option<tls::NegotiatedParams>,
     permit: policy::ServerPermit,
 }
 
@@ -68,7 +68,7 @@ pub struct GatewayTransportHeader {
 pub struct ClientInfo {
     pub client_id: tls::ClientId,
     pub alpn: Option<tls::NegotiatedProtocol>,
-    pub params: Option<Arc<tls::NegotiatedParams>>,
+    pub params: Option<tls::NegotiatedParams>,
     pub client_addr: Remote<ClientAddr>,
     pub local_addr: OrigDstAddr,
 }
@@ -300,7 +300,7 @@ impl Param<tls::ConditionalServerTls> for LocalTcp {
         tls::ConditionalServerTls::Some(tls::ServerTls::Established {
             client_id: Some(self.client_id.clone()),
             negotiated_protocol: None,
-            params: self.params.clone(),
+            params: self.params,
         })
     }
 }
@@ -334,7 +334,7 @@ impl Param<transport::labels::Key> for AuthorizedLocalTcp {
         transport::labels::Key::inbound_server(
             tls::ConditionalServerTlsLabels::Some(tls::ServerTlsLabels::Established {
                 client_id: Some(self.client_id.clone()),
-                params: self.params.clone(),
+                params: self.params,
             }),
             self.addr.into(),
             self.permit.labels.server.clone(),
@@ -367,7 +367,7 @@ impl Param<transport::labels::Key> for LocalHttp {
         transport::labels::Key::inbound_server(
             tls::ConditionalServerTlsLabels::Some(tls::ServerTlsLabels::Established {
                 client_id: Some(self.client.client_id.clone()),
-                params: self.client.params.clone(),
+                params: self.client.params,
             }),
             self.addr.into(),
             self.policy.server_label(),
@@ -407,7 +407,7 @@ impl svc::Param<tls::ConditionalServerTls> for LocalHttp {
         tls::ConditionalServerTls::Some(tls::ServerTls::Established {
             client_id: Some(self.client.client_id.clone()),
             negotiated_protocol: self.client.alpn.clone(),
-            params: self.client.params.clone(),
+            params: self.client.params,
         })
     }
 }
@@ -453,7 +453,7 @@ impl Param<tls::ConditionalServerTls> for GatewayTransportHeader {
         tls::ConditionalServerTls::Some(tls::ServerTls::Established {
             client_id: Some(self.client.client_id.clone()),
             negotiated_protocol: self.client.alpn.clone(),
-            params: self.client.params.clone(),
+            params: self.client.params,
         })
     }
 }
@@ -462,7 +462,7 @@ impl Param<tls::ConditionalServerTlsLabels> for GatewayTransportHeader {
     fn param(&self) -> tls::ConditionalServerTlsLabels {
         tls::ConditionalServerTlsLabels::Some(tls::ServerTlsLabels::Established {
             client_id: Some(self.client.client_id.clone()),
-            params: self.client.params.clone(),
+            params: self.client.params,
         })
     }
 }

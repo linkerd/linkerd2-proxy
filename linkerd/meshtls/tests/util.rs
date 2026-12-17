@@ -23,7 +23,7 @@ use std::str::FromStr;
 use std::{
     convert::TryFrom,
     net::SocketAddr,
-    sync::{mpsc, Arc},
+    sync::mpsc,
     time::{Duration, SystemTime},
 };
 use tokio::net::TcpStream;
@@ -128,13 +128,13 @@ pub async fn proxy_to_proxy_tls_works() {
         Some(Conditional::Some(tls::ServerTls::Established {
             client_id: Some(tls::ClientId(test_util::BAR_NS1.name.parse().unwrap())),
             negotiated_protocol: None,
-            params: Some(Arc::new(tls::NegotiatedParams {
+            params: Some(tls::NegotiatedParams {
                 version: "TLSv1_3",
-                suite: provider.cipher_suites[0].suite().as_str().unwrap(),
-                kx_group: provider.kx_groups[0].name().as_str().unwrap(),
-                client_cert_key: Some("prime256v1"),
-                client_cert_signature: Some("ecdsa-with-SHA256"),
-            })),
+                suite_alg: provider.cipher_suites[0].suite().as_str().unwrap(),
+                kx_group_alg: provider.kx_groups[0].name().as_str().unwrap(),
+                client_cert_key_alg: Some("prime256v1"),
+                client_cert_signature_alg: Some("ecdsa-with-SHA256"),
+            }),
         }))
     );
     assert_eq!(&server_result.result.expect("ping")[..], PING);

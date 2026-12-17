@@ -124,7 +124,7 @@ where
                 let tls = ServerTls::Established {
                     client_id,
                     negotiated_protocol,
-                    params: Some(Arc::new(params)),
+                    params: Some(params),
                 };
                 (tls, ServerIo(io))
             })
@@ -153,16 +153,16 @@ fn negotiated_params<I>(tls: &tokio_rustls::server::TlsStream<I>) -> NegotiatedP
             .protocol_version()
             .and_then(|v| v.as_str())
             .unwrap_or(UNKNOWN),
-        suite: session
+        suite_alg: session
             .negotiated_cipher_suite()
             .and_then(|cs| cs.suite().as_str())
             .unwrap_or(UNKNOWN),
-        kx_group: session
+        kx_group_alg: session
             .negotiated_key_exchange_group()
             .and_then(|g| g.name().as_str())
             .unwrap_or(UNKNOWN),
-        client_cert_key: client_cert.map(|c| c.key),
-        client_cert_signature: client_cert.map(|c| c.signature),
+        client_cert_key_alg: client_cert.map(|c| c.key),
+        client_cert_signature_alg: client_cert.map(|c| c.signature),
     }
 }
 

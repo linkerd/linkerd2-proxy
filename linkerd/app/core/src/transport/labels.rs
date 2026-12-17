@@ -144,10 +144,10 @@ impl FmtLabels for TlsAccept<'_> {
                         ",tls_version=\"{}\",tls_suite=\"{}\",tls_kx_group=\"{}\",\
                          client_cert_key_algorithm=\"{}\",client_cert_signature_algorithm=\"{}\"",
                         params.version,
-                        params.suite,
-                        params.kx_group,
-                        params.client_cert_key.unwrap_or_default(),
-                        params.client_cert_signature.unwrap_or_default(),
+                        params.suite_alg,
+                        params.kx_group_alg,
+                        params.client_cert_key_alg.unwrap_or_default(),
+                        params.client_cert_signature_alg.unwrap_or_default(),
                     )?;
                 }
                 Ok(())
@@ -218,13 +218,13 @@ mod tests {
         let labels = ServerLabels::inbound(
             tls::ConditionalServerTlsLabels::Some(tls::ServerTlsLabels::Established {
                 client_id: Some("foo.id.example.com".parse().unwrap()),
-                params: Some(Arc::new(tls::NegotiatedParams {
+                params: Some(tls::NegotiatedParams {
                     version: "TLSv1_3",
-                    suite: "TLS13_AES_256_GCM_SHA384",
-                    kx_group: "secp384r1",
-                    client_cert_key: Some("prime256v1"),
-                    client_cert_signature: Some("ecdsa-with-SHA256"),
-                })),
+                    suite_alg: "TLS13_AES_256_GCM_SHA384",
+                    kx_group_alg: "secp384r1",
+                    client_cert_key_alg: Some("prime256v1"),
+                    client_cert_signature_alg: Some("ecdsa-with-SHA256"),
+                }),
             }),
             ([192, 0, 2, 4], 40000).into(),
             PolicyServerLabel(

@@ -13,7 +13,6 @@ use std::{
     fmt,
     ops::Deref,
     pin::Pin,
-    sync::Arc,
     task::{Context, Poll},
 };
 use thiserror::Error;
@@ -32,7 +31,7 @@ pub enum ServerTls {
     Established {
         client_id: Option<ClientId>,
         negotiated_protocol: Option<NegotiatedProtocol>,
-        params: Option<Arc<NegotiatedParams>>,
+        params: Option<NegotiatedParams>,
     },
     Passthru {
         sni: ServerName,
@@ -45,15 +44,15 @@ pub struct NegotiatedParams {
     /// The TLS protocol version (e.g. TLSv1_3).
     pub version: &'static str,
     /// The cipher suite (e.g. TLS13_AES_256_GCM_SHA384).
-    pub suite: &'static str,
+    pub suite_alg: &'static str,
     /// The key exchange group (e.g. X25519MLKEM768).
-    pub kx_group: &'static str,
+    pub kx_group_alg: &'static str,
     /// The client certificate's public key algorithm or curve (e.g.
     /// prime256v1), if the client presented a certificate.
-    pub client_cert_key: Option<&'static str>,
+    pub client_cert_key_alg: Option<&'static str>,
     /// The algorithm the client certificate was signed with (e.g.
     /// ecdsa-with-SHA256), if the client presented a certificate.
-    pub client_cert_signature: Option<&'static str>,
+    pub client_cert_signature_alg: Option<&'static str>,
 }
 
 /// Prometheus labels for a [`ServerTls`].
@@ -61,7 +60,7 @@ pub struct NegotiatedParams {
 pub enum ServerTlsLabels {
     Established {
         client_id: Option<ClientId>,
-        params: Option<Arc<NegotiatedParams>>,
+        params: Option<NegotiatedParams>,
     },
     Passthru {
         sni: ServerName,
@@ -345,7 +344,7 @@ impl ServerTls {
                 params,
             } => ServerTlsLabels::Established {
                 client_id: client_id.clone(),
-                params: params.clone(),
+                params: *params,
             },
             Self::Passthru { sni } => ServerTlsLabels::Passthru { sni: sni.clone() },
         }
