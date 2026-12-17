@@ -23,7 +23,7 @@ use std::str::FromStr;
 use std::{
     convert::TryFrom,
     net::SocketAddr,
-    sync::mpsc,
+    sync::{mpsc, Arc},
     time::{Duration, SystemTime},
 };
 use tokio::net::TcpStream;
@@ -143,6 +143,9 @@ pub async fn proxy_to_proxy_tls_works() {
 // A peer that supports only some of the proxy's key exchange groups can
 // still complete a handshake with the proxy in either direction.
 pub async fn negotiates_with_peer_kx_groups(kx_groups: Vec<&'static dyn SupportedKxGroup>) {
+    // The peer sends a key share for its most preferred group.
+    let kx_group_alg = kx_groups[0].name().as_str().unwrap();
+    let provider = linkerd_rustls::get_default_provider();
     let peer = Arc::new(CryptoProvider {
         kx_groups,
         ..(*linkerd_rustls::get_default_provider()).clone()
@@ -178,6 +181,13 @@ pub async fn negotiates_with_peer_kx_groups(kx_groups: Vec<&'static dyn Supporte
         tls::ServerTls::Established {
             client_id: Some(tls::ClientId(test_util::BAR_NS1.name.parse().unwrap())),
             negotiated_protocol: None,
+            params: Some(tls::NegotiatedParams {
+                version: "TLSv1_3",
+                suite_alg: provider.cipher_suites[0].suite().as_str().unwrap(),
+                kx_group_alg,
+                client_cert_key_alg: Some("prime256v1"),
+                client_cert_signature_alg: Some("ecdsa-with-SHA256"),
+            }),
         }
     );
 }
