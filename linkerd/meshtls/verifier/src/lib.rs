@@ -1,9 +1,12 @@
 use linkerd_error::Result;
 use linkerd_identity::Id;
 use std::io;
+use x509_parser::{
+    der_parser::oid::Oid, objects::oid_registry, oid_registry::OID_KEY_TYPE_EC_PUBLIC_KEY,
+    prelude::*,
+};
 
 fn extract_ids_from_cert(cert: &[u8]) -> Result<Vec<Id>> {
-    use x509_parser::prelude::*;
     let (_, c) = X509Certificate::from_der(cert)?;
     let names = c
         .subject_alternative_name()?
@@ -62,11 +65,6 @@ pub struct CertAlgorithms {
 }
 
 pub fn cert_algorithms(cert: &[u8]) -> Option<CertAlgorithms> {
-    use x509_parser::{
-        der_parser::oid::Oid, objects::oid_registry, oid_registry::OID_KEY_TYPE_EC_PUBLIC_KEY,
-        prelude::*,
-    };
-
     let (_, c) = X509Certificate::from_der(cert)
         .map_err(|error| tracing::warn!(%error, "Failed to parse certificate"))
         .ok()?;
