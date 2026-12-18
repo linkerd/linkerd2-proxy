@@ -2073,6 +2073,7 @@ name = "linkerd-http-route"
 version = "0.1.0"
 dependencies = [
  "http",
+ "linkerd-dns-name",
  "linkerd2-proxy-api",
  "rand 0.10.2",
  "regex",
@@ -2755,6 +2756,7 @@ dependencies = [
  "linkerd-dns",
  "linkerd-tls",
  "linkerd2-proxy-api",
+ "rstest",
  "thiserror 2.0.18",
  "tracing",
 ]

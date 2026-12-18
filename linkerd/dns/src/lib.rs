@@ -4,7 +4,7 @@
 pub use hickory_resolver::config::ResolverOpts;
 use hickory_resolver::{config::ResolverConfig, proto::rr::rdata, system_conf, TokioResolver};
 use linkerd_dns_name::NameRef;
-pub use linkerd_dns_name::{InvalidName, Name, Suffix};
+pub use linkerd_dns_name::{strip_suffix_ignore_ascii_case, InvalidName, Name, Suffix};
 use prometheus_client::metrics::counter::Counter;
 use std::{fmt, net};
 use thiserror::Error;

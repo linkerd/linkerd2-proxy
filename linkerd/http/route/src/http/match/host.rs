@@ -1,4 +1,5 @@
 use http::Uri;
+use linkerd_dns_name::strip_suffix_ignore_ascii_case;
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub enum MatchHost {
@@ -78,14 +79,6 @@ impl MatchHost {
             }
         }
     }
-}
-
-// Performs a case-insensitive suffix match against the provided host
-// without allocating a String.
-fn strip_suffix_ignore_ascii_case<'a>(host: &'a str, suffix: &str) -> Option<&'a str> {
-    let index = host.len().checked_sub(suffix.len())?;
-    let (head, tail) = host.split_at_checked(index)?;
-    tail.eq_ignore_ascii_case(suffix).then_some(head)
 }
 
 // === impl HostMatch ===

@@ -16,6 +16,7 @@ rand = { workspace = true, features = ["thread_rng"] }
 thiserror = "2"
 tracing = { workspace = true }
 url = "2"
+linkerd-dns-name = { path = "../../dns/name" }
 
 [dependencies.linkerd2-proxy-api]
 workspace = true
