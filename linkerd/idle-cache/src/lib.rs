@@ -29,6 +29,9 @@ where
     /// evicted.
     idle: time::Duration,
 
+    /// Maximum entries held. `None` means no limit.
+    max_entries: Option<usize>,
+
     inner: Arc<InnerMap<K, V, S>>,
 }
 
@@ -68,6 +71,15 @@ where
     pub fn new(idle: time::Duration) -> Self {
         Self::with_hasher(idle, Default::default())
     }
+
+    /// Creates a cache that holds at most `max_entries` entries.
+    pub fn new_with_limit(idle: time::Duration, max_entries: usize) -> Self {
+        Self {
+            idle,
+            max_entries: Some(max_entries),
+            inner: Arc::new(RwLock::new(HashMap::with_hasher(Default::default()))),
+        }
+    }
 }
 
 impl<K, V, S> IdleCache<K, V, BuildHasherDefault<S>>
@@ -80,6 +92,7 @@ where
     pub fn with_capacity(idle: time::Duration, capacity: usize) -> Self {
         Self {
             idle,
+            max_entries: None,
             inner: Arc::new(RwLock::new(HashMap::with_capacity_and_hasher(
                 capacity,
                 BuildHasherDefault::default(),
@@ -101,7 +114,11 @@ where
             .map(|(k, v)| (k, CacheEntry::permanent(v)))
             .collect();
         let inner = Arc::new(RwLock::new(entries));
-        Self { inner, idle }
+        Self {
+            inner,
+            idle,
+            max_entries: None,
+        }
     }
 }
 
@@ -113,7 +130,11 @@ where
 {
     pub fn with_hasher(idle: time::Duration, hasher: S) -> Self {
         let inner = Arc::new(RwLock::new(HashMap::with_hasher(hasher)));
-        Self { inner, idle }
+        Self {
+            inner,
+            idle,
+            max_entries: None,
+        }
     }
 
     pub fn get<Q>(&self, key: &Q) -> Option<Cached<V>>
@@ -166,6 +187,59 @@ where
                 trace!(key = ?entry.key(), "Using cached value");
                 entry.get().cached()
             }
+        }
+    }
+
+    /// Like `get_or_insert_with`, but returns `None` instead of inserting past `max_entries`.
+    pub fn try_get_or_insert_with(&self, key: K, f: impl FnOnce(&K) -> V) -> Option<Cached<V>>
+    where
+        V: Clone,
+    {
+        // Most lookups hit, so try a read lock first.
+        if let Some(val) = self.get(&key) {
+            return Some(val);
+        }
+
+        let mut cache = self.inner.write();
+        let len = cache.len();
+        match cache.entry(key) {
+            Entry::Vacant(entry) => {
+                if let Some(max) = self.max_entries {
+                    if len >= max {
+                        debug!(
+                            key = ?entry.key(),
+                            max_entries = max,
+                            "Cache is at capacity; entry is not cached"
+                        );
+                        return None;
+                    }
+                }
+
+                let inner = f(entry.key());
+                let handle = self.spawn_idle(entry.key().clone());
+                entry.insert(CacheEntry {
+                    value: inner.clone(),
+                    handle: Some(Arc::downgrade(&handle)),
+                });
+                Some(Cached {
+                    inner,
+                    handle: Some(handle),
+                })
+            }
+
+            // Another thread raced us to create a value for this target.
+            Entry::Occupied(entry) => {
+                trace!(key = ?entry.key(), "Using cached value");
+                Some(entry.get().cached())
+            }
+        }
+    }
+
+    /// Returns whether the cache holds `max_entries` entries. `false` without a limit.
+    pub fn is_full(&self) -> bool {
+        match self.max_entries {
+            Some(max) => self.inner.read().len() >= max,
+            None => false,
         }
     }
 
@@ -314,6 +388,7 @@ where
         Self {
             inner: self.inner.clone(),
             idle: self.idle,
+            max_entries: self.max_entries,
         }
     }
 }
@@ -457,4 +532,38 @@ async fn test_idle_retain() {
     time::sleep(time::Duration::from_secs(5)).await;
     assert!(weak.upgrade().is_none());
     assert!(!cache.inner.read().contains_key(&()));
+}
+
+/// A limited cache reports full and refuses new keys until its entries go idle.
+///
+/// Limit 2 with keys `a`, `b`, `c`, catching a limit that admits extras or never frees, or a wrong `is_full`.
+#[cfg(test)]
+#[tokio::test(flavor = "current_thread")]
+async fn limited_cache_refuses_new_keys_until_idle() {
+    time::pause();
+
+    let idle = time::Duration::from_secs(10);
+    let cache = IdleCache::new_with_limit(idle, 2);
+
+    // Fill the cache.
+    let a = cache.try_get_or_insert_with("a", |_| ());
+    assert!(a.is_some());
+    let b = cache.try_get_or_insert_with("b", |_| ());
+    assert!(b.is_some());
+    assert!(cache.is_full());
+
+    // A third key is refused.
+    assert!(cache.try_get_or_insert_with("c", |_| ()).is_none());
+
+    // Admitted keys still hit.
+    assert!(cache.try_get_or_insert_with("a", |_| ()).is_some());
+
+    // Idle out both entries.
+    drop(a);
+    drop(b);
+    time::sleep(idle * 2).await;
+    assert!(!cache.is_full());
+
+    // `c` now fits.
+    assert!(cache.try_get_or_insert_with("c", |_| ()).is_some());
 }
