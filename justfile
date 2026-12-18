@@ -287,19 +287,38 @@ export K3S_DISABLE := "local-storage,traefik,servicelb,metrics-server@server:*"
 k3d-create: && _k3d-ready
     @just-k3d create
 
+# Pull and import the images `linkerd-install` references, plus the locally
+# built proxy image when it exists. The controller and policy images may be the
+# same, so duplicates are dropped.
 k3d-load-linkerd: _tag-set _k3d-ready
-    for i in \
+    #!/usr/bin/env bash
+    set -euo pipefail
+    images=$(printf '%s\n' \
         '{{ _controller-image }}:{{ linkerd-tag }}' \
         '{{ _policy-image }}:{{ linkerd-tag }}' \
         '{{ _init-image }}:{{ linkerd-tag }}' \
-    ; do \
-        docker pull -q "$i" ; \
+        | sort -u)
+    for i in $images; do
+        docker pull -q --platform='linux/{{ arch }}' "$i"
     done
-    @just-k3d import \
-        '{{ docker-image }}' \
-        '{{ _controller-image }}:{{ linkerd-tag }}' \
-        '{{ _policy-image }}:{{ linkerd-tag }}' \
-        '{{ _init-image }}:{{ linkerd-tag }}'
+    # Also stage the locally built proxy image (from `just docker`), if any.
+    if docker image inspect '{{ docker-image }}' >/dev/null 2>&1; then
+        images="$images {{ docker-image }}"
+    fi
+    just K3D_CLUSTER_NAME='{{ K3D_CLUSTER_NAME }}' _k3d-import 'linux/{{ arch }}' $images
+
+# Import images into k3d via a single-platform tarball.
+# It's the most portable version across different Docker providers.
+# A recursive `just` call doesn't inherit command-line overrides, so callers
+# pass the platform as an argument rather than relying on `arch`, and forward
+# `K3D_CLUSTER_NAME` as an override.
+_k3d-import platform +images:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    docker save --platform='{{ platform }}' -o "$tmp/images.tar" {{ images }}
+    just-k3d import "$tmp/images.tar"
 
 # Install crds on the test cluster.
 _linkerd-crds-install: _k3d-ready
@@ -331,6 +350,38 @@ linkerd-install *args='': _tag-set k3d-load-linkerd _linkerd-crds-install && _li
             --set='proxyInit.image.version={{ linkerd-tag }}' \
             {{ args }} \
         | {{ _kubectl }} apply -f -
+    {{ _kubectl }} annotate namespace default linkerd.io/inject=enabled --overwrite
+
+# Rebuild the proxy image, import it into k3d, and roll it out to the control
+# plane and to workloads in namespaces annotated `linkerd.io/inject=enabled`.
+linkerd-proxy-reload: docker _k3d-ready
+    #!/usr/bin/env bash
+    set -euo pipefail
+    just K3D_CLUSTER_NAME='{{ K3D_CLUSTER_NAME }}' _k3d-import 'linux/{{ arch }}' '{{ docker-image }}'
+    # `linkerd upgrade` keeps the installed values and only bumps the proxy
+    # version, updating both the control plane and the injector's config.
+    {{ _linkerd }} upgrade \
+            --set='proxy.image.name={{ docker-repo }}' \
+            --set='proxy.image.version={{ docker-tag }}' \
+            --set='proxyInit.image.name={{ docker-repo }}' \
+            --set='proxyInit.image.version={{ docker-tag }}' \
+        | {{ _kubectl }} apply -f -
+    # Restart even if nothing changed: a rebuild of uncommitted changes keeps
+    # the same tag, so the upgrade alone would not roll anything out.
+    {{ _kubectl }} --namespace=linkerd rollout restart deploy
+    {{ _kubectl }} --namespace=linkerd rollout status deploy --timeout={{ wait-timeout }}
+    namespaces=$({{ _kubectl }} get namespace --output=json \
+        | jq -r '.items[] | select(.metadata.annotations["linkerd.io/inject"] == "enabled") | .metadata.name')
+    for ns in $namespaces; do
+        if [ -z "$({{ _kubectl }} --namespace="$ns" get deploy --output=name)" ]; then
+            echo "No deployments in namespace $ns; skipping" >&2
+            continue
+        fi
+        echo "Restarting deployments in namespace $ns" >&2
+        {{ _kubectl }} --namespace="$ns" rollout restart deploy
+        {{ _kubectl }} --namespace="$ns" rollout status deploy --timeout={{ wait-timeout }}
+    done
+
 
 linkerd-uninstall:
     {{ _linkerd }} uninstall \
@@ -353,7 +404,7 @@ linkerd-check-control-plane-proxy:
     rm "$check"
 
 _linkerd-ready:
-    {{ _kubectl }} wait pod --for=condition=ready \
+    {{ _kubectl }} rollout status deploy \
         --namespace=linkerd --selector='linkerd.io/control-plane-component' \
         --timeout={{ wait-timeout }}
 
