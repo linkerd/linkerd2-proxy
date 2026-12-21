@@ -1,12 +1,14 @@
 # Dependabot are scheduled to avoid contention with normal workday CI usage. We
-# start running updates at 10AM UTC (2AM PST).
+# run updates on Mondays and Thursdays at 10AM UTC (2AM PST). Updates are
+# grouped to reduce the number of individual PRs; major cargo updates outside a
+# named group still get their own PRs.
 version: 2
 updates:
   - package-ecosystem: cargo
     directory: /
     schedule:
-      interval: daily
-      time: "10:00"
+      interval: "cron"
+      cronjob: "0 10 * * 1,4"
       timezone: "UTC"
     allow:
       - dependency-type: "all"
@@ -102,66 +104,74 @@ updates:
       zerocopy:
         patterns:
           - "zerocopy*"
+      # Must stay last: a dependency joins the first group it matches.
+      cargo-minor-patch:
+        update-types:
+          - "minor"
+          - "patch"
 
   - package-ecosystem: cargo
     directory: /linkerd/addr/fuzz
     schedule:
-      interval: daily
-      time: "10:00"
+      interval: "cron"
+      cronjob: "0 10 * * 1,4"
       timezone: "UTC"
 
   - package-ecosystem: cargo
     directory: /linkerd/app/inbound/fuzz
     schedule:
-      interval: daily
-      time: "10:00"
+      interval: "cron"
+      cronjob: "0 10 * * 1,4"
       timezone: "UTC"
 
   - package-ecosystem: cargo
     directory: /linkerd/dns/fuzz
     schedule:
-      interval: daily
-      time: "10:00"
+      interval: "cron"
+      cronjob: "0 10 * * 1,4"
       timezone: "UTC"
 
   - package-ecosystem: cargo
     directory: /linkerd/proxy/http/fuzz
     schedule:
-      interval: daily
-      time: "10:00"
+      interval: "cron"
+      cronjob: "0 10 * * 1,4"
       timezone: "UTC"
 
   - package-ecosystem: cargo
     directory: /linkerd/tls/fuzz
     schedule:
-      interval: daily
-      time: "10:00"
+      interval: "cron"
+      cronjob: "0 10 * * 1,4"
       timezone: "UTC"
 
   - package-ecosystem: cargo
     directory: /linkerd/transport-header/fuzz
     schedule:
-      interval: daily
-      time: "10:00"
+      interval: "cron"
+      cronjob: "0 10 * * 1,4"
       timezone: "UTC"
 
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
-      interval: daily
-      time: "10:00"
+      interval: "cron"
+      cronjob: "0 10 * * 1,4"
       timezone: "UTC"
+    groups:
+      actions:
+        patterns:
+          - "*"
 
   - package-ecosystem: "docker"
-    directory: "/"
+    directories:
+      - "/"
+      - "/.devcontainer"
     schedule:
-      interval: daily
-      time: "09:00"
+      interval: "cron"
+      cronjob: "0 9 * * 1,4"
       timezone: "UTC"
-
-  - package-ecosystem: "docker"
-    directory: "/.devcontainer"
-    schedule:
-      interval: daily
-      time: "09:00"
-      timezone: "UTC"
+    groups:
+      docker:
+        patterns:
+          - "*"
