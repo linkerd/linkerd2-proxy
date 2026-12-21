@@ -143,11 +143,11 @@ mod tests {
         assert_eq!(
             kx_groups,
             &[
+                NamedGroup::X25519MLKEM768,
+                NamedGroup::secp384r1,
                 #[cfg(not(feature = "rustls-aws-lc-fips"))]
                 NamedGroup::X25519,
                 NamedGroup::secp256r1,
-                NamedGroup::secp384r1,
-                NamedGroup::X25519MLKEM768,
             ]
         );
     }
