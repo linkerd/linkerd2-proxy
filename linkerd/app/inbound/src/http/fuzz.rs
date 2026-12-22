@@ -108,9 +108,11 @@ where
     let connect = svc::stack(connect)
         .push_map_target(|t: Http| svc::Param::<Remote<ServerAddr>>::param(&t))
         .into_inner();
-    Inbound::new(cfg, rt)
+    let inbound = Inbound::new(cfg, rt);
+    let admission = inbound.discovery_admission();
+    inbound
         .with_stack(connect)
-        .push_http_router(profiles)
+        .push_http_router(profiles, admission)
         .push_http_server()
         .push_http_tcp_server()
         .into_inner()

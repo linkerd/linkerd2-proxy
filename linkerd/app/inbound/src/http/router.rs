@@ -10,10 +10,21 @@ use linkerd_app_core::{
     transport::{self, ClientAddr, Remote, ServerAddr},
     Error, Infallible, NameAddr, Result,
 };
-use std::{fmt, net::SocketAddr};
+use linkerd_idle_cache::IdleCache;
+use std::{
+    fmt,
+    net::{IpAddr, SocketAddr},
+    time::Duration,
+};
 use tracing::{debug, debug_span};
 
 pub mod metrics;
+
+/// Logical addresses held in profile discovery per stack.
+pub(crate) const MAX_DISCOVERY_ADDRS: usize = 64;
+
+/// Per-client-IP share of `MAX_DISCOVERY_ADDRS`.
+pub(crate) const MAX_DISCOVERY_ADDRS_PER_CLIENT: usize = 16;
 
 /// Describes an HTTP client target.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -30,6 +41,28 @@ struct LogicalPerRequest {
     tls: tls::ConditionalServerTls,
     permit: policy::HttpRoutePermit,
     labels: tap::Labels,
+    admission: DiscoveryAdmission,
+}
+
+/// Admits logical addresses to profile discovery via per-client and global pools.
+/// Clients are keyed by IP, so all connections from one pod share a pool.
+#[derive(Clone)]
+pub(crate) struct DiscoveryAdmission {
+    /// Shared across clients.
+    global_limit: IdleCache<(u16, NameAddr), ()>,
+    /// Keyed by client IP.
+    per_client_limit: IdleCache<Option<IpAddr>, IdleCache<(u16, NameAddr), ()>>,
+    /// Idle timeout for all pools.
+    idle: Duration,
+    /// Refusals, by full pool.
+    skipped: metrics::DiscoverySkipped,
+}
+
+/// Outcome of `DiscoveryAdmission::admit`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Admission {
+    Admitted,
+    Refused,
 }
 
 /// Describes a logical request target.
@@ -72,7 +105,19 @@ struct LogicalError {
 // === impl Inbound ===
 
 impl<C> Inbound<C> {
-    pub(crate) fn push_http_router<T, P>(self, profiles: P) -> Inbound<svc::ArcNewCloneHttp<T>>
+    /// Builds the discovery admission state shared by a listener's HTTP stacks.
+    pub(crate) fn discovery_admission(&self) -> DiscoveryAdmission {
+        DiscoveryAdmission::new(
+            self.config.discovery_idle_timeout,
+            self.runtime.metrics.discovery_skipped.clone(),
+        )
+    }
+
+    pub(crate) fn push_http_router<T, P>(
+        self,
+        profiles: P,
+        admission: DiscoveryAdmission,
+    ) -> Inbound<svc::ArcNewCloneHttp<T>>
     where
         T: Param<http::Variant>
             + Param<Remote<ServerAddr>>
@@ -243,8 +288,8 @@ impl<C> Inbound<C> {
                 .lift_new()
                 .check_new_new::<policy::Permitted<T>, Logical>()
                 .push(svc::ArcNewService::layer())
-                .push(svc::NewOneshotRoute::layer_via(|t: &policy::Permitted<T>| {
-                    LogicalPerRequest::from(t)
+                .push(svc::NewOneshotRoute::layer_via(move |t: &policy::Permitted<T>| {
+                    LogicalPerRequest::new(t, admission.clone())
                 }))
                 .push(self::metrics::layer(&rt.metrics))
                 .check_new_service::<policy::Permitted<T>, http::Request<http::BoxBody>>()
@@ -260,13 +305,13 @@ impl<C> Inbound<C> {
 
 // === impl LogicalPerRequest ===
 
-impl<'a, T> From<&'a T> for LogicalPerRequest
-where
-    T: Param<Remote<ServerAddr>>,
-    T: Param<tls::ConditionalServerTls>,
-    T: Param<HttpRoutePermit>,
-{
-    fn from(target: &'a T) -> Self {
+impl LogicalPerRequest {
+    fn new<T>(target: &T, admission: DiscoveryAdmission) -> Self
+    where
+        T: Param<Remote<ServerAddr>>,
+        T: Param<tls::ConditionalServerTls>,
+        T: Param<HttpRoutePermit>,
+    {
         let permit: HttpRoutePermit = target.param();
 
         let labels = [
@@ -289,6 +334,7 @@ where
             tls: target.param(),
             permit,
             labels: labels.into(),
+            admission,
         }
     }
 }
@@ -319,6 +365,15 @@ impl<B> svc::router::SelectRoute<http::Request<B>> for LogicalPerRequest {
             .or_else(|| http_request_authority_addr(req).ok()?.into_name_addr())
             .or_else(|| http_request_host_addr(req).ok()?.into_name_addr());
 
+        // A name refused by a pool is routed as if the request had no logical name.
+        let client = req.extensions().get::<Remote<ClientAddr>>().map(|a| a.ip());
+        let port = self.server.port();
+
+        let logical = logical.and_then(|addr| match self.admission.admit(client, port, &addr) {
+            Admission::Admitted => Some(addr),
+            Admission::Refused => None,
+        });
+
         Ok(Logical {
             logical,
             addr: self.server,
@@ -331,6 +386,73 @@ impl<B> svc::router::SelectRoute<http::Request<B>> for LogicalPerRequest {
                 .expect("HTTP version must be valid"),
             labels: self.labels.clone(),
         })
+    }
+}
+
+// === impl DiscoveryAdmission ===
+
+impl DiscoveryAdmission {
+    pub(crate) fn new(idle: Duration, skipped: metrics::DiscoverySkipped) -> Self {
+        Self {
+            global_limit: IdleCache::new_with_limit(idle, MAX_DISCOVERY_ADDRS),
+            per_client_limit: IdleCache::new(idle),
+            idle,
+            skipped,
+        }
+    }
+
+    /// Decides whether `client` may use `addr` for profile discovery.
+    fn admit(&self, client: Option<IpAddr>, port: u16, addr: &NameAddr) -> Admission {
+        let idle_duration = self.idle;
+        let key = (port, addr.clone());
+        let per_client_pool = self.per_client_limit.get_or_insert_with(client, |_| {
+            IdleCache::new_with_limit(idle_duration, MAX_DISCOVERY_ADDRS_PER_CLIENT)
+        });
+
+        // A refusal leaves the other pool untouched: a client slot is taken
+        // only after the global one.
+        let refused = match per_client_pool.get(&key) {
+            Some(_slot) => match self.global_limit.try_get_or_insert_with(key, |_| ()) {
+                Some(_slot) => None,
+                None => Some("global"),
+            },
+            None if per_client_pool.is_full() => Some("per_client"),
+            None => match self
+                .global_limit
+                .try_get_or_insert_with(key.clone(), |_| ())
+            {
+                None => Some("global"),
+                // A concurrent fill can still take the last client slot.
+                Some(_slot) => match per_client_pool.try_get_or_insert_with(key, |_| ()) {
+                    Some(_slot) => None,
+                    None => Some("per_client"),
+                },
+            },
+        };
+
+        match refused {
+            None => Admission::Admitted,
+            Some("per_client") => {
+                debug!(%addr, port, ?client, "Skipping discovery, client pool is full");
+                self.skipped
+                    .get_or_create(&[("reason", "per_client")])
+                    .inc();
+                Admission::Refused
+            }
+            Some(_) => {
+                debug!(%addr, port, ?client, "Skipping discovery, global pool is full");
+                self.skipped.get_or_create(&[("reason", "global")]).inc();
+                Admission::Refused
+            }
+        }
+    }
+}
+
+impl fmt::Debug for DiscoveryAdmission {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DiscoveryAdmission")
+            .field("idle", &self.idle)
+            .finish_non_exhaustive()
     }
 }
 
@@ -549,5 +671,171 @@ impl fmt::Display for LogicalError {
             write!(f, ": service {logical}")?;
         }
         write!(f, ": {source}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const IDLE: Duration = Duration::from_secs(20);
+
+    /// Admission under test plus the metric family handed to it.
+    struct Pools {
+        /// Admission under test.
+        admission: DiscoveryAdmission,
+        /// Skip counters shared with `admission`.
+        skipped: metrics::DiscoverySkipped,
+    }
+
+    impl Pools {
+        /// Builds an admission with `IDLE` and a fresh skip counter family.
+        fn new() -> Self {
+            let skipped = metrics::DiscoverySkipped::default();
+            Self {
+                admission: DiscoveryAdmission::new(IDLE, skipped.clone()),
+                skipped,
+            }
+        }
+
+        /// Offers name `i` of client `n` on `port`.
+        fn admit(&self, n: usize, port: u16, i: usize) -> Admission {
+            let client = IpAddr::from([10, 0, 0, u8::try_from(n).unwrap()]);
+            let addr = format!("c{n}-s{i}.ns.svc.cluster.local:80")
+                .parse()
+                .unwrap();
+            self.admission.admit(Some(client), port, &addr)
+        }
+
+        /// Admits `MAX_DISCOVERY_ADDRS_PER_CLIENT` names for client `n`, asserting each.
+        fn fill_client(&self, n: usize) {
+            for i in 0..MAX_DISCOVERY_ADDRS_PER_CLIENT {
+                assert_eq!(
+                    self.admit(n, 80, i),
+                    Admission::Admitted,
+                    "client {n} refused within its pool at name {i}"
+                );
+            }
+        }
+
+        /// Fills the global pool from client `n` on, with `admitted` names already held.
+        ///
+        /// Returns the first unused client.
+        fn fill_global(&self, mut n: usize, mut admitted: usize) -> usize {
+            // Each client takes up to its share until the global pool is full.
+            while admitted < MAX_DISCOVERY_ADDRS {
+                let take = (MAX_DISCOVERY_ADDRS - admitted).min(MAX_DISCOVERY_ADDRS_PER_CLIENT);
+                for i in 0..take {
+                    assert_eq!(
+                        self.admit(n, 80, i),
+                        Admission::Admitted,
+                        "client {n} refused at name {i} with {admitted} names held"
+                    );
+                }
+                admitted += take;
+                n += 1;
+            }
+            n
+        }
+
+        /// Returns the skip count for `reason`.
+        fn skipped(&self, reason: &'static str) -> u64 {
+            self.skipped.get_or_create(&[("reason", reason)]).get()
+        }
+    }
+
+    /// The global pool holds `MAX_DISCOVERY_ADDRS` names across clients and a global refusal takes no client slot.
+    ///
+    /// Fills the global pool, then overfills a new client, catching a wrong global size or a client slot taken on refusal.
+    #[tokio::test(flavor = "current_thread")]
+    async fn global_refusal_takes_no_client_slot() {
+        tokio::time::pause();
+        let pools = Pools::new();
+        let next = pools.fill_global(1, 0);
+
+        // Past its own share, a new client is still refused as `global`.
+        let offered = MAX_DISCOVERY_ADDRS_PER_CLIENT + 1;
+        for i in 0..offered {
+            assert_eq!(
+                pools.admit(next, 80, i),
+                Admission::Refused,
+                "client {next} admitted past the global pool at name {i}"
+            );
+        }
+        assert_eq!(pools.skipped("global"), u64::try_from(offered).unwrap());
+        assert_eq!(pools.skipped("per_client"), 0);
+    }
+
+    /// A client holds `MAX_DISCOVERY_ADDRS_PER_CLIENT` names and a client refusal takes no global slot.
+    ///
+    /// Overfills client 1, then fills the rest from other clients, catching a wrong client size or a global slot taken on refusal.
+    #[tokio::test(flavor = "current_thread")]
+    async fn full_client_pool_takes_no_global_slot() {
+        tokio::time::pause();
+        let pools = Pools::new();
+        pools.fill_client(1);
+
+        // One more is refused as `per_client`.
+        assert_eq!(
+            pools.admit(1, 80, MAX_DISCOVERY_ADDRS_PER_CLIENT),
+            Admission::Refused,
+            "client 1 held more than {MAX_DISCOVERY_ADDRS_PER_CLIENT} names"
+        );
+        assert_eq!(pools.skipped("per_client"), 1);
+
+        // The other clients take every remaining global slot.
+        pools.fill_global(2, MAX_DISCOVERY_ADDRS_PER_CLIENT);
+        assert_eq!(pools.skipped("global"), 0);
+    }
+
+    /// Pool slots free once their names go idle.
+    ///
+    /// Fills client 1, waits out the idle timeout and retries, catching slots never freed.
+    #[tokio::test(flavor = "current_thread")]
+    async fn slots_free_after_idle() {
+        tokio::time::pause();
+        let pools = Pools::new();
+        pools.fill_client(1);
+        assert_eq!(
+            pools.admit(1, 80, MAX_DISCOVERY_ADDRS_PER_CLIENT),
+            Admission::Refused,
+            "client 1 held more than {MAX_DISCOVERY_ADDRS_PER_CLIENT} names"
+        );
+
+        // `admit` holds no handle, so all entries go idle.
+        tokio::time::sleep(IDLE * 2).await;
+
+        // The refused name now fits.
+        assert_eq!(
+            pools.admit(1, 80, MAX_DISCOVERY_ADDRS_PER_CLIENT),
+            Admission::Admitted,
+            "client 1 refused after idle"
+        );
+    }
+
+    /// The pool key includes the orig-dst port.
+    ///
+    /// Offers one name on more ports than a pool holds, catching a key on the name alone.
+    #[tokio::test(flavor = "current_thread")]
+    async fn pool_key_includes_port() {
+        tokio::time::pause();
+        let pools = Pools::new();
+        let ports = u16::try_from(MAX_DISCOVERY_ADDRS_PER_CLIENT).unwrap();
+
+        // Each port takes a slot.
+        for port in 1..=ports {
+            assert_eq!(
+                pools.admit(1, port, 0),
+                Admission::Admitted,
+                "name refused within the pool on port {port}"
+            );
+        }
+
+        // One port too many is refused.
+        assert_eq!(
+            pools.admit(1, ports + 1, 0),
+            Admission::Refused,
+            "one name held more than {MAX_DISCOVERY_ADDRS_PER_CLIENT} slots across ports"
+        );
     }
 }
