@@ -23,8 +23,8 @@ pub static TLS_VERSIONS: &[&rustls::SupportedProtocolVersion] = &[&rustls::versi
 
 #[cfg(not(feature = "rustls-aws-lc-fips"))]
 static TLS_SUPPORTED_CIPHERSUITES: &[rustls::SupportedCipherSuite] = &[
-    aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256,
     aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384,
+    aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256,
     aws_lc_rs::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
 ];
 // Prefer aes-256-gcm if fips is enabled
@@ -118,6 +118,21 @@ mod tests {
     #[test]
     fn check_default_cipher_suites() {
         let provider = aws_lc_default_provider();
+
+        assert_eq!(
+            provider.cipher_suites.as_slice(),
+            &[
+                aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384,
+                aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256,
+                #[cfg(not(feature = "rustls-aws-lc-fips"))]
+                aws_lc_rs::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
+            ]
+        );
+    }
+
+    #[test]
+    fn check_linkerd_cipher_suites() {
+        let provider = default_provider();
 
         assert_eq!(
             provider.cipher_suites.as_slice(),
