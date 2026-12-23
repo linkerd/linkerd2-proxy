@@ -34,7 +34,10 @@ impl Outbound<()> {
 impl<S> PreventLoopback<S> {
     #[cfg(not(feature = "allow-loopback"))]
     fn check_loopback(Remote(ServerAddr(addr)): Remote<ServerAddr>) -> io::Result<()> {
-        if addr.ip().is_loopback() {
+        // `Ipv6Addr::is_loopback` only matches `::1`, but connecting to an
+        // IPv4-mapped address reaches the IPv4 interface it names, so the
+        // address is unmapped before it is tested.
+        if addr.ip().to_canonical().is_loopback() {
             return Err(io::Error::new(
                 io::ErrorKind::ConnectionRefused,
                 "Outbound proxy cannot initiate connections on the loopback interface",
@@ -103,5 +106,58 @@ impl Connect {
 
     pub fn tls(&self) -> &tls::ConditionalClientTls {
         &self.tls
+    }
+}
+
+#[cfg(all(test, not(feature = "allow-loopback")))]
+mod tests {
+    use super::*;
+    use linkerd_app_core::svc::ServiceExt;
+    use std::net::{IpAddr, SocketAddr};
+    use std::time::Duration;
+    use tokio::net::TcpListener;
+
+    /// Binds a listener on the loopback interface and drives the outbound TCP
+    /// connect stack at it, asserting that the connection never happens.
+    async fn assert_refused(ip: &str) {
+        let _trace = linkerd_tracing::test::trace_init();
+
+        let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .await
+            .expect("must bind");
+        let port = listener.local_addr().expect("must have an addr").port();
+
+        let (outbound, _drain) = Outbound::for_test();
+        let connect = outbound.to_tcp_connect().into_inner();
+
+        let addr = SocketAddr::new(ip.parse::<IpAddr>().expect("valid IP address"), port);
+        let target = Connect::new(
+            Remote(ServerAddr(addr)),
+            tls::ConditionalClientTls::None(tls::NoClientTls::Disabled),
+        );
+        let error = connect
+            .oneshot(target)
+            .await
+            .expect_err("connections to the loopback interface must be refused");
+        assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
+
+        // The guard must have failed the connection before it was dialed, so
+        // the listener must not have anything pending.
+        tokio::select! {
+            res = listener.accept() => panic!("loopback listener accepted a connection: {res:?}"),
+            _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+        }
+    }
+
+    #[tokio::test]
+    async fn refuses_loopback() {
+        assert_refused("127.0.0.1").await;
+    }
+
+    /// An IPv4-mapped address reaches the IPv4 interface it names, so the
+    /// mapped form of a loopback address must be refused as well.
+    #[tokio::test]
+    async fn refuses_ipv4_mapped_loopback() {
+        assert_refused("::ffff:127.0.0.1").await;
     }
 }
