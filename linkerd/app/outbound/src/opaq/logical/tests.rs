@@ -5,6 +5,7 @@ use io::AsyncWriteExt;
 use linkerd_app_core::{
     errors::{self, FailFastError},
     io::AsyncReadExt,
+    metrics::prom,
     profiles,
     svc::{NewService, ServiceExt},
     transport::{ClientAddr, Local, Remote, ServerAddr},
@@ -283,5 +284,92 @@ impl std::cmp::Eq for Target {}
 impl std::hash::Hash for Target {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.addr.hash(state);
+    }
+}
+
+/// Characterizes linkerd/linkerd2#15828: every original destination IP that
+/// uses the egress-fallback route adds its own TCP route metric series.
+#[tokio::test]
+async fn egress_fallback_route_series_per_target_ip() {
+    let _trace = linkerd_tracing::test::trace_init();
+    time::pause();
+
+    let (rt, _shutdown) = runtime();
+    let mut registry = prom::Registry::default();
+    let stack = Outbound::new(default_config(), rt, &mut registry)
+        .with_stack(svc::mk(move |_: concrete::Endpoint<Concrete<Target>>| {
+            let mut io = support::io();
+            io.write(b"hola").read(b"mundo");
+            let local = Local(ClientAddr(([0, 0, 0, 0], 4444).into()));
+            future::ok::<_, support::io::Error>((io.build(), local))
+        }))
+        .push_opaq_concrete(support::resolver())
+        .push_opaq_logical()
+        .into_inner();
+
+    const DESTINATIONS: u8 = 20;
+    for i in 1..=DESTINATIONS {
+        let dst = SocketAddr::new([203, 0, 113, i].into(), 443);
+        let (_tx, policy_rx) = watch::channel(egress_fallback_policy(dst));
+        let target = Target::new(policy_rx, None, Addr::Socket(dst));
+        let mut io = support::io();
+        io.read(b"hola").write(b"mundo");
+        stack
+            .new_service(target)
+            .oneshot(io.build())
+            .await
+            .expect("forwarding must not fail");
+    }
+
+    let mut text = String::new();
+    prom::encoding::text::encode(&mut text, &registry).expect("encode metrics");
+    let count = |name: &str| text.lines().filter(|l| l.starts_with(name)).count();
+    let open = count("tcp_route_open_total{");
+    let close = count("tcp_route_close_total{");
+    let ips = text
+        .lines()
+        .filter(|l| l.starts_with("tcp_route_open_total{"))
+        .filter_map(|l| l.split("target_ip=\"").nth(1)?.split('"').next())
+        .collect::<std::collections::BTreeSet<_>>()
+        .len();
+    tracing::info!(open, close, ips, "egress-fallback TCP route series");
+    println!("open={open} close={close} distinct_target_ip={ips}");
+    println!(
+        "{}",
+        text.lines()
+            .find(|l| l.starts_with("tcp_route_open_total{"))
+            .unwrap_or("")
+    );
+}
+
+fn egress_fallback_policy(dst: SocketAddr) -> policy::ClientPolicy {
+    let meta = policy::Meta::new_default("egress-fallback");
+    let backend = policy::Backend {
+        meta: meta.clone(),
+        queue: policy::Queue {
+            capacity: 100,
+            failfast_timeout: std::time::Duration::from_secs(3),
+        },
+        dispatcher: policy::BackendDispatcher::Forward(dst, Default::default()),
+    };
+    let opaque = policy::opaq::Opaque {
+        routes: Some(policy::opaq::Route {
+            policy: policy::opaq::Policy {
+                distribution: policy::RouteDistribution::FirstAvailable(Arc::new([
+                    policy::RouteBackend {
+                        backend: backend.clone(),
+                        filters: Arc::new([]),
+                    },
+                ])),
+                filters: Arc::new([]),
+                meta: meta.clone(),
+                params: (),
+            },
+        }),
+    };
+    policy::ClientPolicy {
+        parent: meta,
+        protocol: policy::Protocol::Opaque(opaque),
+        backends: Arc::new([backend]),
     }
 }
