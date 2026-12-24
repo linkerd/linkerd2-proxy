@@ -10,7 +10,13 @@ use linkerd_app_core::{
     transport::{self, ClientAddr, Remote, ServerAddr},
     Error, Infallible, NameAddr, Result,
 };
-use std::{fmt, net::SocketAddr};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    hash::{Hash, Hasher},
+    net::SocketAddr,
+    sync::{Arc, OnceLock},
+};
 use tracing::{debug, debug_span};
 
 pub mod metrics;
@@ -29,11 +35,10 @@ struct LogicalPerRequest {
     server: Remote<ServerAddr>,
     tls: tls::ConditionalServerTls,
     permit: policy::HttpRoutePermit,
-    labels: tap::Labels,
 }
 
 /// Describes a logical request target.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug)]
 struct Logical {
     /// The request's logical destination. Used for profile discovery.
     logical: Option<NameAddr>,
@@ -41,7 +46,7 @@ struct Logical {
     http: http::Variant,
     tls: tls::ConditionalServerTls,
     permit: policy::HttpRoutePermit,
-    labels: tap::Labels,
+    labels: OnceLock<tap::Labels>,
 }
 
 /// Describes a resolved profile for a logical service.
@@ -267,28 +272,10 @@ where
     T: Param<HttpRoutePermit>,
 {
     fn from(target: &'a T) -> Self {
-        let permit: HttpRoutePermit = target.param();
-
-        let labels = [
-            ("srv", &permit.labels.route.server.0),
-            ("route", &permit.labels.route.route),
-            ("authz", &permit.labels.authz),
-        ]
-        .into_iter()
-        .flat_map(|(k, v)| {
-            [
-                (format!("{k}_group"), v.group().to_string()),
-                (format!("{k}_kind"), v.kind().to_string()),
-                (format!("{k}_name"), v.name().to_string()),
-            ]
-        })
-        .collect::<std::collections::BTreeMap<_, _>>();
-
         Self {
             server: target.param(),
             tls: target.param(),
-            permit,
-            labels: labels.into(),
+            permit: target.param(),
         }
     }
 }
@@ -329,7 +316,7 @@ impl<B> svc::router::SelectRoute<http::Request<B>> for LogicalPerRequest {
                 .version()
                 .try_into()
                 .expect("HTTP version must be valid"),
-            labels: self.labels.clone(),
+            labels: OnceLock::new(),
         })
     }
 }
@@ -372,6 +359,40 @@ impl Param<profiles::Receiver> for Profile {
 }
 
 // === impl Logical ===
+
+impl PartialEq for Logical {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            logical,
+            addr,
+            http,
+            tls,
+            permit,
+            labels: _, // derived from `permit`
+        } = self;
+        *logical == other.logical
+            && *addr == other.addr
+            && *http == other.http
+            && *tls == other.tls
+            && *permit == other.permit
+    }
+}
+
+impl Eq for Logical {}
+
+impl Hash for Logical {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let Self {
+            logical,
+            addr,
+            http,
+            tls,
+            permit,
+            labels: _, // derived from `permit`
+        } = self;
+        (logical, addr, http, tls, permit).hash(state);
+    }
+}
 
 impl From<Profile> for Logical {
     fn from(Profile { logical, .. }: Profile) -> Self {
@@ -418,6 +439,23 @@ fn endpoint_labels(
     }
 }
 
+fn tap_dst_labels(permit: &HttpRoutePermit) -> tap::Labels {
+    let srv = &permit.labels.route.server.0;
+    let route = &permit.labels.route.route;
+    let authz = &permit.labels.authz;
+    Arc::new(BTreeMap::from([
+        ("srv_group".to_string(), srv.group().to_string()),
+        ("srv_kind".to_string(), srv.kind().to_string()),
+        ("srv_name".to_string(), srv.name().to_string()),
+        ("route_group".to_string(), route.group().to_string()),
+        ("route_kind".to_string(), route.kind().to_string()),
+        ("route_name".to_string(), route.name().to_string()),
+        ("authz_group".to_string(), authz.group().to_string()),
+        ("authz_kind".to_string(), authz.kind().to_string()),
+        ("authz_name".to_string(), authz.name().to_string()),
+    ]))
+}
+
 impl tap::Inspect for Logical {
     fn src_addr<B>(&self, req: &http::Request<B>) -> Option<SocketAddr> {
         req.extensions().get::<Remote<ClientAddr>>().map(|a| **a)
@@ -435,7 +473,9 @@ impl tap::Inspect for Logical {
     }
 
     fn dst_labels<B>(&self, _: &http::Request<B>) -> Option<tap::Labels> {
-        Some(self.labels.clone())
+        Some(Arc::clone(
+            self.labels.get_or_init(|| tap_dst_labels(&self.permit)),
+        ))
     }
 
     fn dst_tls<B>(&self, _: &http::Request<B>) -> tls::ConditionalClientTls {
@@ -549,5 +589,80 @@ impl fmt::Display for LogicalError {
             write!(f, ": service {logical}")?;
         }
         write!(f, ": {source}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::policy::Meta;
+    use linkerd_app_core::{
+        metrics::{RouteAuthzLabels, RouteLabels, ServerLabel},
+        svc::router::SelectRoute,
+        transport::OrigDstAddr,
+    };
+    use std::{collections::BTreeMap, sync::Arc};
+
+    struct Target(HttpRoutePermit);
+
+    impl Param<Remote<ServerAddr>> for Target {
+        fn param(&self) -> Remote<ServerAddr> {
+            Remote(ServerAddr(([127, 0, 0, 1], 80).into()))
+        }
+    }
+
+    impl Param<tls::ConditionalServerTls> for Target {
+        fn param(&self) -> tls::ConditionalServerTls {
+            tls::ConditionalServerTls::None(tls::NoServerTls::Disabled)
+        }
+    }
+
+    impl Param<HttpRoutePermit> for Target {
+        fn param(&self) -> HttpRoutePermit {
+            self.0.clone()
+        }
+    }
+
+    #[test]
+    fn tap_dst_labels() {
+        let meta = |kind: &str, name: &str| {
+            Arc::new(Meta::Resource {
+                group: "policy.linkerd.io".into(),
+                kind: kind.into(),
+                name: name.into(),
+            })
+        };
+        let permit = HttpRoutePermit {
+            dst: OrigDstAddr(([192, 0, 2, 2], 80).into()),
+            labels: RouteAuthzLabels {
+                route: RouteLabels {
+                    server: ServerLabel(meta("Server", "test-server"), 80),
+                    route: meta("HTTPRoute", "test-route"),
+                },
+                authz: meta("AuthorizationPolicy", "test-authz"),
+            },
+        };
+        let expected = [
+            ("srv_group", "policy.linkerd.io"),
+            ("srv_kind", "Server"),
+            ("srv_name", "test-server"),
+            ("route_group", "policy.linkerd.io"),
+            ("route_kind", "HTTPRoute"),
+            ("route_name", "test-route"),
+            ("authz_group", "policy.linkerd.io"),
+            ("authz_kind", "AuthorizationPolicy"),
+            ("authz_name", "test-authz"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect::<BTreeMap<_, _>>();
+
+        let req = http::Request::new(());
+        let logical = LogicalPerRequest::from(&Target(permit))
+            .select(&req)
+            .expect("select is infallible");
+
+        let labels = tap::Inspect::dst_labels(&logical, &req);
+        assert_eq!(labels.as_deref(), Some(&expected));
     }
 }
