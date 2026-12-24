@@ -551,3 +551,78 @@ impl fmt::Display for LogicalError {
         write!(f, ": {source}")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::policy::Meta;
+    use linkerd_app_core::{
+        metrics::{RouteAuthzLabels, RouteLabels, ServerLabel},
+        svc::router::SelectRoute,
+        transport::OrigDstAddr,
+    };
+    use std::{collections::BTreeMap, sync::Arc};
+
+    struct Target(HttpRoutePermit);
+
+    impl Param<Remote<ServerAddr>> for Target {
+        fn param(&self) -> Remote<ServerAddr> {
+            Remote(ServerAddr(([127, 0, 0, 1], 80).into()))
+        }
+    }
+
+    impl Param<tls::ConditionalServerTls> for Target {
+        fn param(&self) -> tls::ConditionalServerTls {
+            tls::ConditionalServerTls::None(tls::NoServerTls::Disabled)
+        }
+    }
+
+    impl Param<HttpRoutePermit> for Target {
+        fn param(&self) -> HttpRoutePermit {
+            self.0.clone()
+        }
+    }
+
+    #[test]
+    fn tap_dst_labels() {
+        let meta = |kind: &str, name: &str| {
+            Arc::new(Meta::Resource {
+                group: "policy.linkerd.io".into(),
+                kind: kind.into(),
+                name: name.into(),
+            })
+        };
+        let permit = HttpRoutePermit {
+            dst: OrigDstAddr(([192, 0, 2, 2], 80).into()),
+            labels: RouteAuthzLabels {
+                route: RouteLabels {
+                    server: ServerLabel(meta("Server", "test-server"), 80),
+                    route: meta("HTTPRoute", "test-route"),
+                },
+                authz: meta("AuthorizationPolicy", "test-authz"),
+            },
+        };
+        let expected = [
+            ("srv_group", "policy.linkerd.io"),
+            ("srv_kind", "Server"),
+            ("srv_name", "test-server"),
+            ("route_group", "policy.linkerd.io"),
+            ("route_kind", "HTTPRoute"),
+            ("route_name", "test-route"),
+            ("authz_group", "policy.linkerd.io"),
+            ("authz_kind", "AuthorizationPolicy"),
+            ("authz_name", "test-authz"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect::<BTreeMap<_, _>>();
+
+        let req = http::Request::new(());
+        let logical = LogicalPerRequest::from(&Target(permit))
+            .select(&req)
+            .expect("select is infallible");
+
+        let labels = tap::Inspect::dst_labels(&logical, &req);
+        assert_eq!(labels.as_deref(), Some(&expected));
+    }
+}
