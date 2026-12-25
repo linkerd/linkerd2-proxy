@@ -27,6 +27,7 @@ pub struct DetectMetrics {
     http1: Counter,
     h2: Counter,
     read_timeout: Counter,
+    closed: Counter,
     error: Counter,
 }
 
@@ -45,6 +46,7 @@ enum DetectResult {
     Http1,
     H2,
     ReadTimeout,
+    Closed,
     Error,
 }
 
@@ -107,6 +109,11 @@ where
             labels: labels.clone(),
         }))
         .clone();
+        let closed = (*self.results.get_or_create(&DetectLabels {
+            result: DetectResult::Closed,
+            labels: labels.clone(),
+        }))
+        .clone();
         let error = (*self.results.get_or_create(&DetectLabels {
             result: DetectResult::Error,
             labels,
@@ -119,6 +126,7 @@ where
             http1,
             h2,
             read_timeout,
+            closed,
             error,
         }
     }
@@ -134,6 +142,7 @@ impl Default for DetectMetrics {
             http1: Counter::default(),
             h2: Counter::default(),
             read_timeout: Counter::default(),
+            closed: Counter::default(),
             error: Counter::default(),
         }
     }
@@ -142,7 +151,7 @@ impl Default for DetectMetrics {
 impl DetectMetrics {
     pub(crate) fn observe(
         &self,
-        result: &std::io::Result<super::Detection>,
+        result: &Result<super::Detection, super::DetectError>,
         elapsed: time::Duration,
     ) {
         match result {
@@ -150,7 +159,8 @@ impl DetectMetrics {
             Ok(super::Detection::Http(Variant::Http1)) => self.http1.inc(),
             Ok(super::Detection::Http(Variant::H2)) => self.h2.inc(),
             Ok(super::Detection::ReadTimeout(_)) => self.read_timeout.inc(),
-            Err(_) => self.error.inc(),
+            Err(super::DetectError::ClosedBeforeDetection) => self.closed.inc(),
+            Err(super::DetectError::Io(_)) => self.error.inc(),
         };
         self.duration.observe(elapsed.as_secs_f64());
     }
@@ -175,6 +185,7 @@ where
                 DetectResult::Http1 => "http/1",
                 DetectResult::H2 => "http/2",
                 DetectResult::ReadTimeout => "read_timeout",
+                DetectResult::Closed => "closed",
                 DetectResult::Error => "error",
             },
         )
@@ -191,5 +202,31 @@ where
 impl MetricConstructor<Histogram> for MkDurations {
     fn new_metric(&self) -> Histogram {
         Histogram::new([0.001, 0.1])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closed_is_not_an_error() {
+        let metrics = DetectMetrics::default();
+        metrics.observe(
+            &Err(crate::DetectError::ClosedBeforeDetection),
+            time::Duration::ZERO,
+        );
+        assert_eq!(metrics.closed.get(), 1);
+        assert_eq!(metrics.error.get(), 0);
+
+        metrics.observe(
+            &Err(crate::DetectError::Io(std::io::Error::new(
+                std::io::ErrorKind::ConnectionReset,
+                "connection reset",
+            ))),
+            time::Duration::ZERO,
+        );
+        assert_eq!(metrics.closed.get(), 1);
+        assert_eq!(metrics.error.get(), 1);
     }
 }

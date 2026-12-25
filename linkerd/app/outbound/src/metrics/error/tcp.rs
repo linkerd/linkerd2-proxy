@@ -73,7 +73,9 @@ impl<Req> svc::stack::MonitorService<Req> for MonitorTcp {
 impl svc::stack::MonitorError<Error> for MonitorTcp {
     #[inline]
     fn monitor_error(&mut self, e: &Error) {
-        let kind = ErrorKind::mk(&**e);
+        let Some(kind) = ErrorKind::mk(&**e) else {
+            return;
+        };
         self.registry
             .0
             .write()

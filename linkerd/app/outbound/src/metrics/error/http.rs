@@ -40,7 +40,9 @@ impl<Req> svc::stack::MonitorService<Req> for Http {
 impl svc::stack::MonitorError<Error> for Http {
     #[inline]
     fn monitor_error(&mut self, e: &Error) {
-        let kind = ErrorKind::mk(&**e);
+        let Some(kind) = ErrorKind::mk(&**e) else {
+            return;
+        };
         self.0.write().entry(kind).or_default().incr();
     }
 }
