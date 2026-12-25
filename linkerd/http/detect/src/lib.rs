@@ -55,6 +55,21 @@ pub struct NewDetect<P, N> {
 #[error("read timed out after {0:?}")]
 pub struct ReadTimeoutError(pub time::Duration);
 
+/// An error encountered while detecting the protocol of a connection.
+#[derive(Debug, thiserror::Error)]
+pub enum DetectError {
+    /// The client closed the connection without sending any data, as
+    /// TCP health checks and port probes routinely do. This is not a
+    /// proxy error, so it is distinguished from I/O errors to keep it
+    /// out of error metrics. The connection is still not forwarded.
+    #[error("socket closed before protocol detection")]
+    ClosedBeforeDetection,
+
+    /// Reading from the connection failed.
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
 // Coincidentally, both our abbreviated H2 preface and our smallest possible
 // HTTP/1 message are 14 bytes.
 const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0";
@@ -154,7 +169,7 @@ async fn detect<I: io::AsyncRead + Send + Unpin + 'static>(
     params: &DetectParams,
     io: &mut I,
     buf: &mut BytesMut,
-) -> io::Result<Detection> {
+) -> Result<Detection, DetectError> {
     debug_assert!(buf.capacity() > 0, "buffer must have capacity");
 
     trace!(capacity = buf.capacity(), timeout = ?params.read_timeout, "Reading");
@@ -165,10 +180,7 @@ async fn detect<I: io::AsyncRead + Send + Unpin + 'static>(
 
     trace!(sz, "Read");
     if sz == 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            "socket closed before protocol detection",
-        ));
+        return Err(DetectError::ClosedBeforeDetection);
     }
 
     // HTTP/2 checking is faster because it's a simple string match. If we
@@ -312,7 +324,33 @@ mod tests {
         let mut buf = BytesMut::with_capacity(1024);
         let mut io = io::Builder::new().build();
         let err = detect(&params, &mut io, &mut buf).await.unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof, "{err:?}");
+        assert!(matches!(err, DetectError::ClosedBeforeDetection), "{err:?}");
+        assert_eq!(&buf[..], b"");
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn read_error() {
+        let _trace = linkerd_tracing::test::trace_init();
+
+        let params = DetectParams {
+            read_timeout: time::Duration::from_millis(1),
+            ..Default::default()
+        };
+        let mut buf = BytesMut::with_capacity(1024);
+        let mut io = io::Builder::new()
+            .read_error(std::io::Error::new(
+                std::io::ErrorKind::ConnectionReset,
+                "connection reset",
+            ))
+            .build();
+        let err = detect(&params, &mut io, &mut buf).await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                DetectError::Io(ref e) if e.kind() == std::io::ErrorKind::ConnectionReset
+            ),
+            "{err:?}"
+        );
         assert_eq!(&buf[..], b"");
     }
 }

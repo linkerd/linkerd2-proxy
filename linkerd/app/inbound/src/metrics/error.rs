@@ -8,8 +8,10 @@ use crate::{
     GatewayDomainInvalid, GatewayLoop,
 };
 use linkerd_app_core::{
+    cause_ref,
     errors::{FailFastError, LoadShedError},
     metrics::legacy::FmtLabels,
+    proxy::http::DetectError,
     tls,
 };
 use std::fmt;
@@ -31,6 +33,18 @@ enum ErrorKind {
 
 impl ErrorKind {
     fn mk(err: &(dyn std::error::Error + 'static)) -> Option<Self> {
+        // A client that closes before protocol detection, as TCP health
+        // checks do, is not a proxy error. It is counted in the protocol
+        // detection metrics instead.
+        // The Io variant is transparent, so its source is not the I/O
+        // error itself; classify it explicitly.
+        if let Some(err) = cause_ref::<DetectError>(err) {
+            return match err {
+                DetectError::ClosedBeforeDetection => None,
+                DetectError::Io(_) => Some(ErrorKind::Io),
+            };
+        }
+
         // Policy-related metrics are tracked separately.
         if err.is::<ServerUnauthorized>()
             || err.is::<HttpRouteUnauthorized>()
@@ -77,5 +91,25 @@ impl FmtLabels for ErrorKind {
                 ErrorKind::Unexpected => "unexpected",
             }
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closed_before_detection_is_not_a_tcp_error() {
+        let err = DetectError::ClosedBeforeDetection;
+        assert_eq!(ErrorKind::mk(&err), None);
+    }
+
+    #[test]
+    fn detection_io_error_is_a_tcp_error() {
+        let err = DetectError::Io(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "connection reset",
+        ));
+        assert_eq!(ErrorKind::mk(&err), Some(ErrorKind::Io));
     }
 }

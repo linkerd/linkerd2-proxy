@@ -18,6 +18,7 @@ const RESULTS_HTTP1: &str = "results_total{result=\"http/1\",srv_group=\"policy.
 const RESULTS_HTTP2: &str = "results_total{result=\"http/2\",srv_group=\"policy.linkerd.io\",srv_kind=\"server\",srv_name=\"testsrv\",srv_port=\"1000\"}";
 const RESULTS_READ_TIMEOUT: &str = "results_total{result=\"read_timeout\",srv_group=\"policy.linkerd.io\",srv_kind=\"server\",srv_name=\"testsrv\",srv_port=\"1000\"}";
 const RESULTS_ERROR: &str = "results_total{result=\"error\",srv_group=\"policy.linkerd.io\",srv_kind=\"server\",srv_name=\"testsrv\",srv_port=\"1000\"}";
+const RESULTS_CLOSED: &str = "results_total{result=\"closed\",srv_group=\"policy.linkerd.io\",srv_kind=\"server\",srv_name=\"testsrv\",srv_port=\"1000\"}";
 
 fn authzs() -> Arc<[Authorization]> {
     Arc::new([Authorization {
@@ -127,6 +128,50 @@ async fn detect_http_non_http() {
     assert_contains_metric!(&registry, RESULTS_HTTP1, 0);
     assert_contains_metric!(&registry, RESULTS_HTTP2, 0);
     assert_contains_metric!(&registry, RESULTS_READ_TIMEOUT, 0);
+    assert_contains_metric!(&registry, RESULTS_ERROR, 0);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn detect_http_closed() {
+    let _trace = trace::test::trace_init();
+
+    let target = Tls {
+        client_addr: client_addr(),
+        orig_dst_addr: orig_dst_addr(),
+        status: tls::ConditionalServerTls::None(tls::NoServerTls::NoClientHello),
+        policy: allow(Protocol::Detect {
+            timeout: std::time::Duration::from_secs(10),
+            http: Arc::new([linkerd_proxy_server_policy::http::default(authzs())]),
+            tcp_authorizations: authzs(),
+        }),
+    };
+
+    // The client connects and closes without sending any data, as a TCP
+    // health check does. The connection must not be forwarded.
+    let (ior, iow) = io::duplex(100);
+    drop(iow);
+
+    let mut registry = prom::Registry::default();
+    let err = inbound()
+        .with_stack(new_panic("http stack must not be used"))
+        .push_detect_http(
+            super::HttpDetectMetrics::register(&mut registry),
+            new_panic("tcp stack must not be used"),
+        )
+        .into_inner()
+        .new_service(target)
+        .oneshot(ior)
+        .await
+        .expect_err("closed connection must not be forwarded");
+    assert!(
+        matches!(
+            linkerd_app_core::cause_ref::<http::DetectError>(&*err),
+            Some(http::DetectError::ClosedBeforeDetection)
+        ),
+        "{err:?}"
+    );
+
+    assert_contains_metric!(&registry, RESULTS_CLOSED, 1);
     assert_contains_metric!(&registry, RESULTS_ERROR, 0);
 }
 

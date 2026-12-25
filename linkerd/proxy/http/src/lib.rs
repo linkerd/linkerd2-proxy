@@ -38,7 +38,7 @@ pub use hyper_util::rt::tokio::TokioExecutor;
 pub use linkerd_http_box::{BoxBody, BoxRequest, BoxResponse, EraseResponse};
 pub use linkerd_http_classify as classify;
 pub use linkerd_http_detect::{
-    DetectMetrics, DetectMetricsFamilies, DetectParams, Detection, NewDetect,
+    DetectError, DetectMetrics, DetectMetricsFamilies, DetectParams, Detection, NewDetect,
 };
 pub use linkerd_http_insert as insert;
 pub use linkerd_http_override_authority::{AuthorityOverride, NewOverrideAuthority};
