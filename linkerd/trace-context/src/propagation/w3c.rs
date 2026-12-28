@@ -62,7 +62,14 @@ fn parse_context(header_value: &str) -> Option<TraceContext> {
     let flags = match hex::decode(rest) {
         // If valid hex, take final bit and AND with 1. W3C only uses one bit
         // for flags in version 00, and the bit is used to control sampling
-        Ok(decoded) => Flags(decoded[0]),
+        Ok(decoded) if decoded.len() == 1 => Flags(decoded[0]),
+        // `trace-flags` is exactly two hex digits in version 00, so any other
+        // length, including a field that is absent entirely, invalidates the
+        // trace.
+        Ok(_) => {
+            debug!(header = %HTTP_TRACEPARENT, flags = %rest, "Tracecontext header value contains invalid flags");
+            return None;
+        }
         // If invalid hex, invalidate trace
         Err(error) => {
             debug!(header = %HTTP_TRACEPARENT, flags = %rest, %error, "Failed to hex decode tracecontext flags");
@@ -124,6 +131,16 @@ mod tests {
         assert!(actual.is_none());
 
         let input = "00-94d7f6ec6b95f3e916179cb6cfd01390-55ccfce77f972614";
+        let actual = parse_context(input);
+        assert!(actual.is_none());
+
+        // An empty `trace-flags` field decodes to zero bytes.
+        let input = "00-94d7f6ec6b95f3e916179cb6cfd01390-55ccfce77f972614-";
+        let actual = parse_context(input);
+        assert!(actual.is_none());
+
+        // `trace-flags` carries a single byte.
+        let input = "00-94d7f6ec6b95f3e916179cb6cfd01390-55ccfce77f972614-0101";
         let actual = parse_context(input);
         assert!(actual.is_none());
     }
